@@ -45,6 +45,7 @@ jobs:
           rm -rf site/.git
           SCRIPT=$(find . -path ./site -prune -o -path '*feedgen/build.py' -print | head -1)
           CONFIG=$(find . -path ./site -prune -o -name sources.yaml -print | head -1)
+          echo "script: $SCRIPT  config: $CONFIG"
           python "$SCRIPT" --config "$CONFIG" --out site
 
       # стан (зібрані новини) зберігаємо в гілці gh-pages
