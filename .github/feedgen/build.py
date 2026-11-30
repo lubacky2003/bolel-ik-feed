@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from urllib.parse import urljoin, urlparse
 
 import feedparser
@@ -84,7 +85,7 @@ def parse_date(value) -> datetime | None:
         return None
     if dt.tzinfo is None:
         # дати без зони вважаємо київським часом
-        dt = dt.replace(tzinfo=timezone(timedelta(hours=2)))
+        dt = dt.replace(tzinfo=ZoneInfo("Europe/Kyiv"))  # з урахуванням літнього часу
     return dt.astimezone(UTC)
 
 
@@ -610,6 +611,7 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
 
 # ---------------------------------------------------------------- output
 def build_xml(feed_cfg: dict, items: list[dict]) -> bytes:
+    tz = ZoneInfo(feed_cfg.get("timezone") or "Europe/Kyiv")
     for p, uri in NS.items():
         etree.register_namespace(p, uri)
     rss = etree.Element("rss", version="2.0", nsmap=NS)
@@ -628,7 +630,7 @@ def build_xml(feed_cfg: dict, items: list[dict]) -> bytes:
     sub(ch, "link", feed_cfg.get("link", ""))
     sub(ch, "description", feed_cfg.get("description", ""))
     sub(ch, "language", feed_cfg.get("language", "uk"))
-    sub(ch, "lastBuildDate", format_datetime(now()))
+    sub(ch, "lastBuildDate", format_datetime(now().astimezone(tz)))
     sub(ch, "ttl", str(feed_cfg.get("ttl", 5)))
     sub(ch, "generator", "news-feed-aggregator/1.0")
     if feed_cfg.get("self_url"):
@@ -639,7 +641,7 @@ def build_xml(feed_cfg: dict, items: list[dict]) -> bytes:
         sub(i, "title", it["title"])
         sub(i, "link", it["link"])
         sub(i, "guid", it["guid"], isPermaLink="true")
-        sub(i, "pubDate", format_datetime(datetime.fromisoformat(it["date"])))
+        sub(i, "pubDate", format_datetime(datetime.fromisoformat(it["date"]).astimezone(tz)))
         sub(i, "dc:creator", it["source_name"])
         sub(i, "source", it["source_name"], url=it["link"])
         for c in it.get("categories", []):
@@ -726,7 +728,7 @@ def main() -> int:
     rejected_file.write_text(json.dumps(rejected), encoding="utf-8")
     (out / feed_cfg.get("output", "news_feed.xml")).write_bytes(build_xml(feed_cfg, items))
     (out / "state" / "last_run.json").write_text(
-        json.dumps({"time": now().isoformat(), "added": report, "total": len(items)},
+        json.dumps({"time": now().astimezone(ZoneInfo(feed_cfg.get("timezone") or "Europe/Kyiv")).isoformat(), "added": report, "total": len(items)},
                    ensure_ascii=False, indent=1), encoding="utf-8")
     (out / ".nojekyll").touch()
     log.info("Готово: %d новин у фіді, нових: %s", len(items), report)
