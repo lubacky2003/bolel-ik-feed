@@ -10,6 +10,7 @@ feed:
   link: "https://bolel-ik.com.ua/"
   description: "Зведена стрічка спортивних новин з українських і зарубіжних джерел"
   language: "uk"
+  timezone: "Europe/Kyiv"          # часовий пояс дат у фіді
   ttl: 10
   output: "news_feed.xml"
   self_url: "https://lubacky2003.github.io/bolel-ik-feed/news_feed.xml"
@@ -194,6 +195,7 @@ sources:
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefachampionsleague/rss.xml"
     timeout: 60
+    enabled: false   # uefa.com не відповідає серверам GitHub
     categories: ["Футбол", "Ліга чемпіонів"]
     max_items: 10
 
@@ -201,6 +203,7 @@ sources:
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefaeuropaleague/rss.xml"
     timeout: 60
+    enabled: false   # uefa.com не відповідає серверам GitHub
     categories: ["Футбол", "Ліга Європи"]
     max_items: 10
 
@@ -208,6 +211,7 @@ sources:
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefaconferenceleague/rss.xml"
     timeout: 60
+    enabled: false   # uefa.com не відповідає серверам GitHub
     categories: ["Футбол", "Ліга конференцій"]
     max_items: 10
 
@@ -215,6 +219,7 @@ sources:
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefanationsleague/rss.xml"
     timeout: 60
+    enabled: false   # uefa.com не відповідає серверам GitHub
     categories: ["Футбол", "Ліга націй"]
     max_items: 10
 
