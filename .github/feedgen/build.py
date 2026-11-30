@@ -50,7 +50,7 @@ IMG_EXT_TYPES = {
     ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
 }
 UTC = timezone.utc
-STATE_VERSION = 2   # збільшити - і всі збережені новини перезберуться з новою очисткою
+STATE_VERSION = 3   # збільшити - і всі збережені новини перезберуться з новою очисткою
 MERGE_LIST_KEYS = {"strip_phrases", "strip_regex", "cut_after", "remove_selectors",
                    "exclude_image_patterns", "exclude_url_patterns", "junk_class_patterns",
                    "remove_text_regex", "exclude_keywords"}
@@ -546,9 +546,85 @@ def make_summary(html: str, limit: int = 300) -> str:
     return cut.rstrip(",.;:-") + "…"
 
 
+# ---------------------------------------------------------------- дублі між джерелами
+STOP = set("""що як але для про при від після через щодо його її їх вже ще також який яка яке які цей ця це ці той та те ті там тут коли якщо тому бути було буде може може має мали понад the and for with from that this was were has have will after over into about their they del los las con por para una que der die das und mit von les des pour avec dans sur""".split())
+
+
+def _tokens(text: str) -> list[str]:
+    words = re.findall(r"[^\W\d_]{3,}|\d+", (text or "").lower())
+    # грубий стемінг: перші 5 літер - "Шахтар/Шахтаря/Шахтарем" стають одним словом
+    return [w[:5] if not w.isdigit() else w for w in words if w not in STOP]
+
+
+def _shingles(tokens: list[str], n: int = 3) -> set:
+    return {" ".join(tokens[i:i + n]) for i in range(max(0, len(tokens) - n + 1))}
+
+
+def _entities(text: str) -> set:
+    """Імена, назви команд, абревіатури і числа."""
+    ents = set()
+    for sent in re.split(r"[.!?:;\n]+", text or ""):
+        words = re.findall(r"[^\W_]+", sent)
+        for i, w in enumerate(words):
+            if w.isdigit():
+                if w not in ("1", "2", "3") or len(words) < 3:
+                    ents.add(w)
+            elif w[0].isupper() and len(w) >= 3 and w.lower() not in STOP:
+                ents.add(w.lower()[:4])
+    return ents
+
+
+def fingerprint(title: str, text: str) -> dict:
+    plain = BeautifulSoup(text or "", "lxml").get_text(" ")
+    tt = [w[:4] for w in _tokens(title)]
+    bt = _tokens(plain)[:150]
+    return {"t": sorted(set(tt)), "s": sorted(_shingles(bt)),
+            "e": sorted(_entities(title))}
+
+
+def is_duplicate(fp: dict, state: dict, cfg: dict, now_dt: datetime, own_source: str = "") -> str | None:
+    """Повертає guid схожої новини, якщо така вже є у фіді."""
+    window = timedelta(hours=float(cfg.get("window_hours", 36)))
+    t_thr = float(cfg.get("title_threshold", 0.6))
+    s_thr = float(cfg.get("text_threshold", 0.3))
+    ft, fs = set(fp["t"]), set(fp["s"])
+    for gid, it in state.items():
+        if cfg.get("other_sources_only", False) and it.get("source_id") == own_source:
+            continue
+        try:
+            if now_dt - datetime.fromisoformat(it["date"]) > window:
+                continue
+        except (KeyError, ValueError):
+            continue
+        ofp = it.get("fp")
+        if not ofp:
+            continue
+        ot, os_ = set(ofp["t"]), set(ofp["s"])
+        fe, oe = set(fp.get("e") or []), set(ofp.get("e") or [])
+        tj = len(ft & ot) / len(ft | ot) if ft and ot else 0
+        # у кожної новини є свої імена/числа, яких немає в іншій -> різні події (Арсенал-Челсі vs Ліверпуль-Челсі)
+        conflict = bool(fe - oe) and bool(oe - fe)
+        if len(ft) >= 4 and len(ot) >= 4 and tj >= t_thr and (not conflict or tj >= 0.85):
+            return gid
+        # ті самі імена/команди/числа + схожий заголовок.
+        # Якщо в обох новинах є "свої" імена (Арсенал-Челсі vs Ліверпуль-Челсі, 15-й vs 16-й тур) - це різні новини.
+        common = fe & oe
+        if len(common) >= 2 and tj >= float(cfg.get("entity_title_threshold", 0.25)):
+            subset = fe <= oe or oe <= fe
+            if subset or len(common) / len(fe | oe) >= float(cfg.get("entity_threshold", 0.75)):
+                return gid
+        if len(fs) >= 10 and len(os_) >= 10:
+            c = len(fs & os_) / min(len(fs), len(os_))
+            if c >= s_thr:
+                return gid
+    return None
+
+
 # ---------------------------------------------------------------- per source
 def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
-                   max_age: timedelta) -> int:
+                   max_age: timedelta, dedup: dict | None = None, stats: dict | None = None) -> int:
+    dedup = dedup or {}
+    stats = stats if stats is not None else {}
     lister = list_html if src.get("type") == "html" else list_rss
     entries = lister(src, fetcher)
     log.info("[%s] у списку: %d", src["id"], len(entries))
@@ -570,6 +646,15 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
             rejected[gid] = now().isoformat()
             continue
 
+        # дубль за заголовком - ще до завантаження статті
+        if dedup.get("enabled", True):
+            dup = is_duplicate(fingerprint(entry["title"], entry.get("summary") or ""), state, dedup, now(), src["id"])
+            if dup:
+                log.info("  = дубль: %s  ~  %s", entry["title"][:70], state[dup]["title"][:70])
+                rejected[gid] = now().isoformat()
+                stats["duplicates"] = stats.get("duplicates", 0) + 1
+                continue
+
         art = {"content": "", "images": [], "title": None, "date": None, "status": "skipped"}
         if src.get("full_text", True):
             art = extract_article(src, entry, fetcher)
@@ -587,6 +672,15 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
         if entry.get("image") and entry["image"] not in images:
             images.insert(0, urljoin(entry["link"], entry["image"]))
 
+        fp = fingerprint(art["title"] or entry["title"], content)
+        if dedup.get("enabled", True):
+            dup = is_duplicate(fp, state, dedup, now(), src["id"])
+            if dup:
+                log.info("  = дубль за текстом: %s  ~  %s", entry["title"][:70], state[dup]["title"][:70])
+                rejected[gid] = now().isoformat()
+                stats["duplicates"] = stats.get("duplicates", 0) + 1
+                continue
+
         date = entry["date"] or art["date"] or now()
         item = {
             "guid": gid,
@@ -602,6 +696,7 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
             "extraction": art["status"],
             "fetched": now().isoformat(),
             "v": STATE_VERSION,
+            "fp": fp,
         }
         state[gid] = item
         added += 1
@@ -665,6 +760,41 @@ def build_xml(feed_cfg: dict, items: list[dict]) -> bytes:
     return etree.tostring(rss, xml_declaration=True, encoding="UTF-8", pretty_print=True)
 
 
+UA_TR = {"а":"a","б":"b","в":"v","г":"h","ґ":"g","д":"d","е":"e","є":"ie","ж":"zh","з":"z","и":"y","і":"i",
+         "ї":"i","й":"i","к":"k","л":"l","м":"m","н":"n","о":"o","п":"p","р":"r","с":"s","т":"t","у":"u",
+         "ф":"f","х":"kh","ц":"ts","ч":"ch","ш":"sh","щ":"shch","ь":"","ю":"iu","я":"ia","'":"","’":"","ʼ":""}
+
+
+def slugify(name: str) -> str:
+    s = "".join(UA_TR.get(c, c) for c in name.lower())
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-") or "other"
+
+
+def write_category_feeds(out: Path, feed_cfg: dict, items: list[dict]) -> dict:
+    """Окремий фід на кожну рубрику. Новина йде лише в одну - найточнішу (останню в списку)."""
+    groups: dict[str, list] = {}
+    for it in items:
+        cats = it.get("categories") or []
+        if not cats:
+            continue
+        groups.setdefault(cats[-1], []).append(it)
+    d = out / "feeds"
+    d.mkdir(parents=True, exist_ok=True)
+    for f in d.glob("*.xml"):
+        f.unlink()
+    base = (feed_cfg.get("self_url") or "").rsplit("/", 1)[0]
+    index = {}
+    for cat, its in sorted(groups.items()):
+        slug = slugify(cat)
+        cfg = dict(feed_cfg)
+        cfg["title"] = f"{feed_cfg.get('title', '')} - {cat}"
+        cfg["self_url"] = f"{base}/feeds/{slug}.xml" if base else ""
+        (d / f"{slug}.xml").write_bytes(build_xml(cfg, its))
+        index[cat] = {"url": cfg["self_url"], "items": len(its)}
+    (out / "feeds.json").write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8")
+    return index
+
+
 # ---------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -701,13 +831,15 @@ def main() -> int:
     max_age = timedelta(hours=float(feed_cfg.get("max_age_hours", 72)))
     fetcher = Fetcher()
     report = {}
+    stats: dict = {}
     for src in sources:
         if only and src["id"] not in only:
             continue
         if not src.get("enabled", True):
             continue
         try:
-            report[src["id"]] = process_source(src, state, rejected, fetcher, max_age)
+            report[src["id"]] = process_source(src, state, rejected, fetcher, max_age,
+                                               feed_cfg.get("dedup") or {}, stats)
         except Exception as exc:  # noqa: BLE001 - одне джерело не валить увесь фід
             log.error("[%s] ПОМИЛКА: %s", src["id"], exc)
             report[src["id"]] = f"error: {exc}"
@@ -727,8 +859,10 @@ def main() -> int:
     rejected = {k: v for k, v in rejected.items() if datetime.fromisoformat(v) >= cutoff}
     rejected_file.write_text(json.dumps(rejected), encoding="utf-8")
     (out / feed_cfg.get("output", "news_feed.xml")).write_bytes(build_xml(feed_cfg, items))
+    if feed_cfg.get("category_feeds", False):
+        write_category_feeds(out, feed_cfg, items)
     (out / "state" / "last_run.json").write_text(
-        json.dumps({"time": now().astimezone(ZoneInfo(feed_cfg.get("timezone") or "Europe/Kyiv")).isoformat(), "added": report, "total": len(items)},
+        json.dumps({"time": now().astimezone(ZoneInfo(feed_cfg.get("timezone") or "Europe/Kyiv")).isoformat(), "added": report, "duplicates": stats.get("duplicates", 0), "total": len(items)},
                    ensure_ascii=False, indent=1), encoding="utf-8")
     (out / ".nojekyll").touch()
     log.info("Готово: %d новин у фіді, нових: %s", len(items), report)
