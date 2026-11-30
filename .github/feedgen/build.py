@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""
+Агрегатор новин -> один RSS (news_feed.xml).
+
+Використання:
+    python feedgen/build.py --config sources.yaml --out site
+    python feedgen/build.py --only suspilne --debug     # перевірити одне джерело
+
+Стан (вже зібрані новини) зберігається в <out>/state/items.json,
+тож повний текст кожної статті завантажується лише один раз.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import logging
+import re
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import feedparser
+import requests
+import yaml
+from bs4 import BeautifulSoup
+from dateutil import parser as dateparser
+from lxml import etree
+
+try:
+    import trafilatura
+except ImportError:  # trafilatura необов'язковий
+    trafilatura = None
+
+log = logging.getLogger("feedgen")
+
+NS = {
+    "content": "http://purl.org/rss/1.0/modules/content/",
+    "media": "http://search.yahoo.com/mrss/",
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "atom": "http://www.w3.org/2005/Atom",
+}
+IMG_EXT_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
+}
+UTC = timezone.utc
+BUILTIN_DEFAULTS = {
+    "enabled": True, "type": "rss", "max_items": 15, "full_text": True,
+    "content_selector": "", "title_selector": "", "image_selector": "",
+    "remove_selectors": ["script", "style", "noscript", "form"],
+    "strip_phrases": [], "strip_regex": [], "include_keywords": [],
+    "exclude_keywords": [], "exclude_url_patterns": [], "min_text_length": 300,
+    "categories": [], "links_nofollow": True, "remove_links": False,
+    "timeout": 20, "delay": 0.5, "encoding": "",
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+}
+
+
+# ---------------------------------------------------------------- utils
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def parse_date(value) -> datetime | None:
+    if not value:
+        return None
+    if isinstance(value, time.struct_time):
+        return datetime(*value[:6], tzinfo=UTC)
+    try:
+        dt = dateparser.parse(str(value), dayfirst=True)
+    except (ValueError, OverflowError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        # дати без зони вважаємо київським часом
+        dt = dt.replace(tzinfo=timezone(timedelta(hours=2)))
+    return dt.astimezone(UTC)
+
+
+def img_type(url: str) -> str:
+    path = urlparse(url).path.lower()
+    for ext, t in IMG_EXT_TYPES.items():
+        if path.endswith(ext):
+            return t
+    return "image/jpeg"
+
+
+def clean_url(url: str) -> str:
+    url = url.strip()
+    # прибираємо utm-мітки
+    url = re.sub(r"([?&])utm_[^=&]+=[^&]*", r"\1", url)
+    return url.rstrip("?&")
+
+
+def guid_for(url: str) -> str:
+    return clean_url(url)
+
+
+class Fetcher:
+    def __init__(self):
+        self.session = requests.Session()
+
+    def get(self, url: str, src: dict) -> requests.Response:
+        r = self.session.get(
+            url,
+            headers={"User-Agent": src["user_agent"],
+                     "Accept-Language": "uk,ru;q=0.8,en;q=0.5"},
+            timeout=src["timeout"],
+        )
+        r.raise_for_status()
+        if src.get("encoding"):
+            r.encoding = src["encoding"]
+        elif r.encoding and r.encoding.lower() == "iso-8859-1":
+            r.encoding = r.apparent_encoding
+        return r
+
+
+# ---------------------------------------------------------------- config
+def load_config(path: Path) -> tuple[dict, list[dict]]:
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    feed = cfg.get("feed", {})
+    defaults = dict(BUILTIN_DEFAULTS)
+    defaults.update(cfg.get("defaults") or {})
+    sources = []
+    for raw in cfg.get("sources", []):
+        src = copy.deepcopy(defaults)
+        src.update(raw)
+        if "id" not in src:
+            src["id"] = urlparse(src["url"]).netloc
+        src.setdefault("name", src["id"])
+        sources.append(src)
+    return feed, sources
+
+
+# ---------------------------------------------------------------- listing
+def list_rss(src: dict, fetcher: Fetcher) -> list[dict]:
+    r = fetcher.get(src["url"], src)
+    parsed = feedparser.parse(r.content)
+    out = []
+    for e in parsed.entries:
+        link = e.get("link")
+        if not link:
+            continue
+        image = None
+        for key in ("media_content", "media_thumbnail"):
+            for m in e.get(key, []) or []:
+                if m.get("url"):
+                    image = m["url"]
+                    break
+            if image:
+                break
+        if not image:
+            for enc in e.get("enclosures", []) or []:
+                if enc.get("type", "").startswith("image") and enc.get("href"):
+                    image = enc["href"]
+                    break
+        content = ""
+        if e.get("content"):
+            content = e.content[0].get("value", "")
+        out.append({
+            "link": urljoin(src["url"], link),
+            "title": BeautifulSoup(e.get("title", ""), "html.parser").get_text(" ", strip=True),
+            "summary": e.get("summary", ""),
+            "rss_content": content,
+            "date": parse_date(e.get("published_parsed") or e.get("updated_parsed")
+                               or e.get("published")),
+            "image": image,
+        })
+    return out
+
+
+def list_html(src: dict, fetcher: Fetcher) -> list[dict]:
+    conf = src.get("list", {})
+    r = fetcher.get(src["url"], src)
+    soup = BeautifulSoup(r.text, "lxml")
+    out, seen = [], set()
+    for block in soup.select(conf.get("item_selector", "article")):
+        a = block.select_one(conf.get("link_selector", "a")) if conf.get("link_selector", "a") else block
+        if a is None or not a.get("href"):
+            continue
+        link = urljoin(src["url"], a["href"])
+        if link in seen:
+            continue
+        seen.add(link)
+        title_el = block.select_one(conf["title_selector"]) if conf.get("title_selector") else None
+        title = (title_el or a).get_text(" ", strip=True)
+        date = None
+        if conf.get("date_selector"):
+            d = block.select_one(conf["date_selector"])
+            if d is not None:
+                date = parse_date(d.get(conf["date_attr"]) if conf.get("date_attr") else d.get_text(" ", strip=True))
+        image = None
+        if conf.get("image_selector"):
+            im = block.select_one(conf["image_selector"])
+            if im is not None:
+                src_attr = im.get("data-src") or im.get("data-lazy-src") or im.get("src")
+                if src_attr:
+                    image = urljoin(src["url"], src_attr)
+        out.append({"link": link, "title": title, "summary": "", "rss_content": "",
+                    "date": date, "image": image})
+    return out
+
+
+# ---------------------------------------------------------------- filters
+def text_matches(text: str, words: list[str]) -> bool:
+    t = text.lower()
+    return any(w.lower() in t for w in words)
+
+
+def passes_filters(src: dict, entry: dict, text: str = "") -> bool:
+    url = entry["link"]
+    for pat in src.get("exclude_url_patterns") or []:
+        if re.search(pat, url):
+            return False
+    hay = f"{entry['title']} {BeautifulSoup(entry.get('summary') or '', 'html.parser').get_text(' ')} {text}"
+    if src.get("exclude_keywords") and text_matches(hay, src["exclude_keywords"]):
+        return False
+    if src.get("include_keywords") and not text_matches(hay, src["include_keywords"]):
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- extraction
+def absolutize(soup: BeautifulSoup, base: str) -> None:
+    for img in soup.find_all("img"):
+        s = img.get("data-src") or img.get("data-lazy-src") or img.get("data-original") or img.get("src")
+        if not s or s.startswith("data:"):
+            img.decompose()
+            continue
+        attrs = {"src": urljoin(base, s), "alt": img.get("alt", "")}
+        img.attrs = attrs
+    for a in soup.find_all("a"):
+        if a.get("href"):
+            a["href"] = urljoin(base, a["href"])
+
+
+def sanitize(html: str, src: dict, base: str) -> str:
+    soup = BeautifulSoup(html, "lxml")
+    body = soup.body or soup
+    for sel in src.get("remove_selectors") or []:
+        for el in body.select(sel):
+            el.decompose()
+    absolutize(body, base)
+    # прибираємо абзаци з промо-фразами
+    phrases = [p.lower() for p in src.get("strip_phrases") or []]
+    regexes = [re.compile(r, re.I) for r in src.get("strip_regex") or []]
+    if phrases or regexes:
+        for el in body.find_all(["p", "div", "li", "blockquote", "h2", "h3", "h4", "strong"]):
+            if getattr(el, "decomposed", False):
+                continue
+            txt = el.get_text(" ", strip=True)
+            low = txt.lower()
+            if (any(p in low for p in phrases) or any(r.search(txt) for r in regexes)) and len(txt) < 400:
+                el.decompose()
+    # посилання
+    for a in body.find_all("a"):
+        if src.get("remove_links"):
+            a.unwrap()
+            continue
+        if src.get("links_nofollow", True):
+            host = urlparse(a.get("href", "")).netloc
+            if host and host != urlparse(base).netloc:
+                a["rel"] = "nofollow noopener"
+                a["target"] = "_blank"
+    # чистимо атрибути (class/style/id) - залишаємо тільки потрібні
+    keep = {"a": {"href", "rel", "target"}, "img": {"src", "alt"},
+            "iframe": {"src"}, "td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}}
+    for el in body.find_all(True):
+        allowed = keep.get(el.name, set())
+        el.attrs = {k: v for k, v in el.attrs.items() if k in allowed}
+    # порожні теги
+    for el in body.find_all(["p", "div", "span"]):
+        if not el.get_text(strip=True) and not el.find("img"):
+            el.decompose()
+    html = "".join(str(c) for c in body.contents) if body.name in ("body", "[document]") else str(body)
+    return html.strip()
+
+
+def extract_article(src: dict, entry: dict, fetcher: Fetcher) -> dict:
+    """Повертає {'content', 'images', 'title', 'date', 'status'}"""
+    res = {"content": "", "images": [], "title": None, "date": None, "status": "skipped"}
+    try:
+        r = fetcher.get(entry["link"], src)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("  ! %s: %s", entry["link"], exc)
+        res["status"] = "error"
+        return res
+    page = r.text
+    soup = BeautifulSoup(page, "lxml")
+
+    # головне фото
+    main_img = None
+    if src.get("image_selector"):
+        el = soup.select_one(src["image_selector"])
+        if el is not None:
+            main_img = el.get("content") or el.get("data-src") or el.get("src")
+    if not main_img:
+        og = soup.select_one("meta[property='og:image']") or soup.select_one("meta[name='twitter:image']")
+        if og is not None:
+            main_img = og.get("content")
+    if main_img:
+        res["images"].append(urljoin(entry["link"], main_img))
+
+    if src.get("title_selector"):
+        t = soup.select_one(src["title_selector"])
+        if t is not None:
+            res["title"] = t.get_text(" ", strip=True)
+
+    if src.get("date_page_selector"):
+        d = soup.select_one(src["date_page_selector"])
+        if d is not None:
+            res["date"] = parse_date(d.get("content") or d.get("datetime") or d.get_text(" ", strip=True))
+    if not res["date"]:
+        m = soup.select_one("meta[property='article:published_time']")
+        if m is not None:
+            res["date"] = parse_date(m.get("content"))
+
+    raw = ""
+    if src.get("content_selector"):
+        el = soup.select_one(src["content_selector"])
+        if el is not None:
+            raw = str(el)
+    if not raw and trafilatura is not None:
+        raw = trafilatura.extract(page, url=entry["link"], output_format="html",
+                                  include_images=True, include_links=True,
+                                  include_tables=True, favor_precision=True) or ""
+    if not raw:
+        res["status"] = "failed"
+        return res
+
+    html = sanitize(raw, src, entry["link"])
+    text_len = len(BeautifulSoup(html, "lxml").get_text(" ", strip=True))
+    if text_len < int(src.get("min_text_length", 0)):
+        res["status"] = "short"
+        return res
+    res["content"] = html
+    for img in BeautifulSoup(html, "lxml").find_all("img"):
+        if img.get("src") and img["src"] not in res["images"]:
+            res["images"].append(img["src"])
+    res["status"] = "ok"
+    return res
+
+
+def make_summary(html: str, limit: int = 300) -> str:
+    text = BeautifulSoup(html or "", "lxml").get_text(" ", strip=True)
+    text = re.sub(r"\s+", " ", text)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0]
+    return cut.rstrip(",.;:-") + "…"
+
+
+# ---------------------------------------------------------------- per source
+def process_source(src: dict, state: dict, fetcher: Fetcher, max_age: timedelta) -> int:
+    lister = list_html if src.get("type") == "html" else list_rss
+    entries = lister(src, fetcher)
+    log.info("[%s] у списку: %d", src["id"], len(entries))
+    added = 0
+    for entry in entries[: int(src.get("max_items", 15))]:
+        entry["link"] = clean_url(entry["link"])
+        gid = guid_for(entry["link"])
+        if gid in state:
+            continue
+        if entry["date"] and now() - entry["date"] > max_age:
+            continue
+        if not passes_filters(src, entry):
+            log.debug("  - фільтр: %s", entry["title"])
+            continue
+
+        art = {"content": "", "images": [], "title": None, "date": None, "status": "skipped"}
+        if src.get("full_text", True):
+            art = extract_article(src, entry, fetcher)
+            time.sleep(float(src.get("delay", 0)))
+            if art["status"] == "ok" and (src.get("include_keywords") or src.get("exclude_keywords")):
+                if not passes_filters(src, entry, BeautifulSoup(art["content"], "lxml").get_text(" ")):
+                    continue
+
+        content = art["content"]
+        if not content:
+            fallback = entry.get("rss_content") or entry.get("summary") or ""
+            content = sanitize(fallback, src, entry["link"]) if fallback else ""
+        images = list(art["images"])
+        if entry.get("image") and entry["image"] not in images:
+            images.insert(0, urljoin(entry["link"], entry["image"]))
+
+        date = entry["date"] or art["date"] or now()
+        item = {
+            "guid": gid,
+            "link": entry["link"],
+            "title": art["title"] or entry["title"],
+            "date": date.isoformat(),
+            "source_id": src["id"],
+            "source_name": src["name"],
+            "categories": list(src.get("categories") or []),
+            "summary": make_summary(entry.get("summary") or content),
+            "content": content,
+            "images": images[:10],
+            "extraction": art["status"],
+            "fetched": now().isoformat(),
+        }
+        state[gid] = item
+        added += 1
+        log.info("  + %s [%s]", item["title"][:90], art["status"])
+    return added
+
+
+# ---------------------------------------------------------------- output
+def build_xml(feed_cfg: dict, items: list[dict]) -> bytes:
+    for p, uri in NS.items():
+        etree.register_namespace(p, uri)
+    rss = etree.Element("rss", version="2.0", nsmap=NS)
+    ch = etree.SubElement(rss, "channel")
+
+    def sub(parent, tag, text=None, **attrs):
+        if ":" in tag:
+            p, t = tag.split(":")
+            tag = f"{{{NS[p]}}}{t}"
+        el = etree.SubElement(parent, tag, **attrs)
+        if text is not None:
+            el.text = text
+        return el
+
+    sub(ch, "title", feed_cfg.get("title", "News feed"))
+    sub(ch, "link", feed_cfg.get("link", ""))
+    sub(ch, "description", feed_cfg.get("description", ""))
+    sub(ch, "language", feed_cfg.get("language", "uk"))
+    sub(ch, "lastBuildDate", format_datetime(now()))
+    sub(ch, "ttl", str(feed_cfg.get("ttl", 5)))
+    sub(ch, "generator", "news-feed-aggregator/1.0")
+    if feed_cfg.get("self_url"):
+        sub(ch, "atom:link", href=feed_cfg["self_url"], rel="self", type="application/rss+xml")
+
+    for it in items:
+        i = sub(ch, "item")
+        sub(i, "title", it["title"])
+        sub(i, "link", it["link"])
+        sub(i, "guid", it["guid"], isPermaLink="true")
+        sub(i, "pubDate", format_datetime(datetime.fromisoformat(it["date"])))
+        sub(i, "dc:creator", it["source_name"])
+        sub(i, "source", it["source_name"], url=it["link"])
+        for c in it.get("categories", []):
+            sub(i, "category", c)
+        sub(i, "category", f"source:{it['source_id']}")
+        sub(i, "category", f"extraction:{it['extraction']}")
+
+        img = it["images"][0] if it.get("images") else None
+        desc = (f'<p><img alt="" src="{img}"/></p>' if img else "") + f"<p>{it['summary']}</p>"
+        d = sub(i, "description")
+        d.text = etree.CDATA(desc)
+        if it.get("content"):
+            c = sub(i, "content:encoded")
+            c.text = etree.CDATA(it["content"])
+        if img:
+            sub(i, "enclosure", url=img, type=img_type(img), length="0")
+            sub(i, "media:thumbnail", url=img)
+        for im in it.get("images", []):
+            sub(i, "media:content", url=im, medium="image", type=img_type(im))
+
+    return etree.tostring(rss, xml_declaration=True, encoding="UTF-8", pretty_print=True)
+
+
+# ---------------------------------------------------------------- main
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="sources.yaml")
+    ap.add_argument("--out", default="site")
+    ap.add_argument("--only", help="id джерела (через кому) - обробити лише їх")
+    ap.add_argument("--debug", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
+                        format="%(message)s")
+
+    feed_cfg, sources = load_config(Path(args.config))
+    out = Path(args.out)
+    state_file = out / "state" / "items.json"
+    state: dict = {}
+    if state_file.exists():
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            log.warning("state пошкоджений - починаємо з нуля")
+
+    only = set(args.only.split(",")) if args.only else None
+    max_age = timedelta(hours=float(feed_cfg.get("max_age_hours", 72)))
+    fetcher = Fetcher()
+    report = {}
+    for src in sources:
+        if only and src["id"] not in only:
+            continue
+        if not src.get("enabled", True):
+            continue
+        try:
+            report[src["id"]] = process_source(src, state, fetcher, max_age)
+        except Exception as exc:  # noqa: BLE001 - одне джерело не валить увесь фід
+            log.error("[%s] ПОМИЛКА: %s", src["id"], exc)
+            report[src["id"]] = f"error: {exc}"
+
+    # видаляємо новини вимкнених/видалених джерел і застарілі
+    active = {s["id"] for s in sources if s.get("enabled", True)}
+    cutoff = now() - max_age
+    state = {k: v for k, v in state.items()
+             if v["source_id"] in active and datetime.fromisoformat(v["date"]) >= cutoff}
+    items = sorted(state.values(), key=lambda x: x["date"], reverse=True)
+    items = items[: int(feed_cfg.get("max_items", 200))]
+    state = {it["guid"]: it for it in items}
+
+    out.mkdir(parents=True, exist_ok=True)
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / feed_cfg.get("output", "news_feed.xml")).write_bytes(build_xml(feed_cfg, items))
+    (out / "state" / "last_run.json").write_text(
+        json.dumps({"time": now().isoformat(), "added": report, "total": len(items)},
+                   ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / ".nojekyll").touch()
+    log.info("Готово: %d новин у фіді, нових: %s", len(items), report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

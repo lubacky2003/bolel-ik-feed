@@ -1,0 +1,99 @@
+# =====================================================================
+#  Налаштування агрегатора новин
+#  Після зміни файлу просто зробіть commit - наступний запуск Actions
+#  (кожні 10 хв) збере фід з новими налаштуваннями.
+# =====================================================================
+
+feed:
+  title: "Новини Харкова - агрегатор"
+  link: "https://example.com/"                 # сайт, до якого належить фід
+  description: "Зведена стрічка новин з різних джерел"
+  language: "uk"
+  ttl: 5                                       # хвилин, підказка для читалок
+  output: "news_feed.xml"                      # ім'я файлу на GitHub Pages
+  # повна адреса фіду (для atom:link self). Можна лишити порожнім.
+  self_url: "https://USERNAME.github.io/REPO/news_feed.xml"
+  max_items: 200                               # скільки новин тримати у фіді
+  max_age_hours: 72                            # старші новини випадають з фіду
+
+# Значення за замовчуванням - діють для всіх джерел,
+# кожне джерело може перевизначити будь-який параметр.
+defaults:
+  enabled: true
+  type: rss                  # rss | html
+  max_items: 15              # скільки свіжих новин брати з джерела за один запуск
+  full_text: true            # заходити на сторінку статті і витягувати повний текст
+  content_selector: ""       # CSS-селектор тексту статті ("" = автовизначення trafilatura)
+  title_selector: ""         # CSS-селектор заголовка на сторінці статті (якщо треба замінити заголовок з RSS)
+  image_selector: ""         # CSS-селектор головного фото ("" = og:image)
+  remove_selectors:          # що вирізати з тексту статті
+    - script
+    - style
+    - iframe
+    - form
+    - noscript
+    - ".adsbygoogle"
+    - ".share"
+    - ".social"
+  strip_phrases: []          # абзаци, що містять ці фрази, видаляються (промо Telegram тощо)
+  strip_regex: []            # те саме, але регулярні вирази
+  include_keywords: []       # якщо задано - беремо лише новини з цими словами (заголовок/текст)
+  exclude_keywords: []       # новини з цими словами пропускаються
+  exclude_url_patterns: []   # регулярки по URL, напр. "/video/", "/promo/"
+  min_text_length: 300       # коротший текст = помилка екстракції (тоді лишається опис з RSS)
+  categories: []             # <category> для кожної новини
+  links_nofollow: true       # rel="nofollow" для посилань у тексті
+  remove_links: false        # true = прибрати всі посилання з тексту, залишивши анкор
+  timeout: 20
+  delay: 0.5                 # пауза між запитами до одного джерела, сек
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+  encoding: ""               # примусове кодування сторінок, напр. "windows-1251"
+
+sources:
+
+  # ---------- приклад RSS-джерела ----------
+  - id: suspilne
+    name: "Суспільне | Новини"
+    url: "https://suspilne.media/kharkiv/rss/all.rss"
+    categories: ["Харків"]
+    content_selector: ".c-article-content"
+    strip_phrases:
+      - "Читайте нас у Telegram"
+      - "Підписуйтеся на"
+
+  - id: objectiv
+    name: "МГ «Обʼєктив»"
+    url: "https://www.objectiv.tv/feed/"
+    categories: ["Харків"]
+    exclude_url_patterns: ["/video/"]
+
+  - id: atn
+    name: "АТН"
+    url: "https://atn.ua/rss"
+    categories: ["Харків"]
+    max_items: 10
+
+  # ---------- приклад джерела без RSS (парсинг сторінки-списку) ----------
+  - id: example_html
+    name: "Приклад сайту без RSS"
+    enabled: false                     # увімкніть після налаштування селекторів
+    type: html
+    url: "https://example.com/news/"
+    list:
+      item_selector: ".news-list .item"      # блок однієї новини у списку
+      link_selector: "a"                     # посилання всередині блоку
+      title_selector: ".title"               # заголовок (якщо нема - текст посилання)
+      date_selector: "time"                  # дата (необов'язково)
+      date_attr: "datetime"                  # атрибут з датою; "" = текст елемента
+      image_selector: "img"                  # прев'ю (необов'язково)
+    content_selector: ".article-body"
+    date_page_selector: "meta[property='article:published_time']"   # дата зі сторінки статті
+    categories: ["Харків"]
+
+  # ---------- приклад фільтра за ключовими словами ----------
+  - id: ukrinform_kharkiv
+    name: "Укрінформ"
+    enabled: false
+    url: "https://www.ukrinform.ua/rss/block-lastnews"
+    include_keywords: ["Харків", "Харківщин"]
+    categories: ["Харків"]
