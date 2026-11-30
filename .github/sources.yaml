@@ -16,6 +16,13 @@ feed:
   self_url: "https://lubacky2003.github.io/bolel-ik-feed/news_feed.xml"
   max_items: 400
   max_age_hours: 48
+  # одна й та сама новина з різних сайтів потрапляє у фід лише один раз (перша, що прийшла)
+  dedup:
+    enabled: true
+    window_hours: 36          # з якими новинами порівнювати (за останні N годин)
+    title_threshold: 0.6      # схожість заголовків (0..1)
+    text_threshold: 0.3       # схожість тексту (0..1)
+    entity_title_threshold: 0.25  # якщо збігаються імена/команди/числа - достатньо такої схожості заголовка
 
 defaults:
   enabled: true
