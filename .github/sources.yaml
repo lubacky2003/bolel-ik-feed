@@ -22,7 +22,52 @@ defaults:
   max_items: 20
   full_text: true
   content_selector: ""
-  remove_selectors: [script, style, iframe, form, noscript, aside, figure.ad, ".adsbygoogle", ".share", ".social", ".related", ".banner"]
+  # --- що вирізати зі статті (діє на всі джерела) ---
+  remove_selectors: ["[class*='related']", "[class*='share']", "[class*='promo']", "[class*='subscribe']",
+                     "[class*='author']", "[class*='tags']", "[class*='comment']", "[class*='banner']",
+                     "[class*='advert']", "[id*='taboola']", "[class*='outbrain']", "[class*='newsletter']",
+                     ".adsbygoogle", "ins", "figure.ad"]
+  # все, що йде ПІСЛЯ такого заголовка/рядка, відрізається (блоки схожих новин унизу)
+  cut_after:
+    - "Читайте також"
+    - "Читайте більше"
+    - "Читайте ще"
+    - "Дивіться також"
+    - "Схожі новини"
+    - "Схожі статті"
+    - "Інші новини"
+    - "Більше новин"
+    - "Новини за темою"
+    - "Популярне"
+    - "Найпопулярніше"
+    - "Останні новини"
+    - "Теги"
+    - "Теґи"
+    - "Читайте также"
+    - "Похожие новости"
+    - "Related"
+    - "Related Articles"
+    - "Related News"
+    - "Read more"
+    - "Read More"
+    - "More on this story"
+    - "Next Up"
+    - "You may also like"
+    - "Most read"
+    - "Most Popular"
+    - "Recommended"
+    - "Leggi anche"
+    - "Potrebbe interessarti"
+    - "Lee también"
+    - "Te puede interesar"
+    - "Más noticias"
+    - "Mehr zum Thema"
+    - "Auch interessant"
+    - "Das könnte Sie auch interessieren"
+    - "À lire aussi"
+    - "Lire aussi"
+    - "Sur le même sujet"
+  # абзаци з цими фразами видаляються
   strip_phrases:
     - "Telegram"
     - "Телеграм"
@@ -30,12 +75,36 @@ defaults:
     - "Viber"
     - "Підписуйтесь"
     - "Підписуйтеся"
-    - "Читайте також"
     - "Читайте нас"
+    - "Приєднуйтесь"
+    - "Слідкуйте за"
+    - "Follow us"
+    - "Sign up"
+    - "newsletter"
+    - "Subscribe"
+    - "Download the app"
+    - "Getty Images"
+    - "Фото:"
+    - "Фото -"
+    - "Джерело фото"
+    - "Iscriviti"
+    - "Suscríbete"
+    - "Abonnez-vous"
+    - "Newsletter"
   strip_regex: []
+  remove_link_blocks: true      # абзаци/списки лише з посилань (блоки "читайте також" усередині тексту)
+  remove_captions: true         # підписи до фото, автори фото
+  unwrap_internal_links: true   # посилання на інші статті сайту-джерела -> звичайний текст
+  # картинки, які не потрапляють у фід (логотипи, аватари, іконки, шаблони)
+  exclude_image_patterns: ["logo", "avatar", "profile", "author", "icon", "sprite", "placeholder",
+                           "pixel", "banner", "widget", "template", "\\.svg", "\\.gif", "1x1", "emoji", "store/"]
+  junk_class_patterns: []       # додаткові regex для класів службових блоків
+  # фрагменти тексту, що вирізаються (згадки сайту-джерела). Для кожного джерела можна додати свої.
+  remove_text_regex:
+    - "[,(-–—]?\\s*(повідомляє|пише|передає|інформує|за даними|з посиланням на)\\s+(видання|сайт|портал|кореспондент)\\s*[^.,;)]*[)]?"
   include_keywords: []
   exclude_keywords: []
-  exclude_url_patterns: ["/video/", "/photo/", "/live/", "/live-blog/", "/liveblog/"]
+  exclude_url_patterns: ["/video/", "/photo/", "/live/", "/live-blog/", "/liveblog/", "/online/", "/podcast", "/gallery/"]
   min_text_length: 300
   categories: []
   links_nofollow: true
@@ -96,12 +165,16 @@ sources:
   - id: football_ua
     name: "Football.ua"
     url: "https://football.ua/rss2.ashx"
+    strip_phrases: ["До вашої уваги відео", "доступний для перегляду", "відеоогляд", "Football.ua"]
+    remove_text_regex: ["[,(-–—]?\\s*(повідомляє|пише|передає)\\s+Football\\.ua[)]?"]
     category_rules: *ua_football
     require_category: true             # чужі ліги з football.ua не беремо
 
   - id: sport_ua
     name: "Sport.ua"
     url: "https://sport.ua/uk/rss/all"
+    strip_phrases: ["Sport.ua", "Дивіться відео", "ВІДЕО."]
+    remove_text_regex: ["[,(-–—]?\\s*(повідомляє|пише|передає)\\s+Sport\\.ua[)]?"]
     max_items: 20
     category_rules: [*ua_football, *ua_other]
     require_category: true
@@ -109,6 +182,8 @@ sources:
   - id: ukrinform_sport
     name: "Укрінформ Спорт"
     url: "https://www.ukrinform.ua/rss/rubric-sports"
+    strip_phrases: ["Укрінформ у", "Фото ілюстративне"]
+    remove_text_regex: ["[,(-–—]?\\s*(повідомляє|пише|передає|інформує)\\s+(кореспондент\\s+)?Укрінформ[у]?[)]?"]
     max_items: 30
     category_rules: [*ua_football, *ua_other]
     require_category: true
@@ -144,12 +219,14 @@ sources:
   - id: bbc_epl
     name: "BBC Sport"
     url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
+    strip_phrases: ["BBC Sport", "Match of the Day", "Listen to", "Watch:", "Get involved"]
     categories: ["Футбол", "АПЛ"]
     content_selector: "article"
 
   - id: sky_epl
     name: "Sky Sports"
     url: "https://www.skysports.com/rss/11661"
+    strip_phrases: ["Sky Sports", "Sky Bet", "Download the Sky Sports app"]
     categories: ["Футбол", "АПЛ"]
 
   # ====================== ІСПАНІЯ ======================
@@ -211,6 +288,7 @@ sources:
   - id: espn_nba
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/nba/news"
+    strip_phrases: ["ESPN BET", "ESPN+"]
     categories: ["Баскетбол"]
     max_items: 10
 
@@ -223,12 +301,14 @@ sources:
   - id: espn_tennis
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/tennis/news"
+    strip_phrases: ["ESPN BET", "ESPN+"]
     categories: ["Теніс"]
     max_items: 10
 
   - id: bbc_tennis
     name: "BBC Sport"
     url: "https://feeds.bbci.co.uk/sport/tennis/rss.xml"
+    strip_phrases: ["BBC Sport", "Listen to", "Watch:", "Get involved"]
     categories: ["Теніс"]
     content_selector: "article"
     max_items: 10
@@ -236,6 +316,7 @@ sources:
   - id: espn_nhl
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/nhl/news"
+    strip_phrases: ["ESPN BET", "ESPN+"]
     categories: ["Хокей"]
     max_items: 10
 
@@ -254,6 +335,7 @@ sources:
   - id: espn_boxing
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/boxing/news"
+    strip_phrases: ["ESPN BET", "ESPN+"]
     categories: ["Єдиноборства"]
     max_items: 10
 
@@ -266,6 +348,10 @@ sources:
   - id: f1_official
     name: "Formula 1"
     url: "https://www.formula1.com/en/latest/all.xml"
+    exclude_keywords: ["betting", "F1 Store", "F1 TV", "Fantasy"]
+    cut_after: ["Next Up", "Related Articles", "Unlocked"]
+    strip_phrases: ["Driver of the Day", "F1 Unlocked"]
+    exclude_image_patterns: ["header", "Wallpaper", "headshot", "profile-photo"]
     categories: ["Формула-1"]
     max_items: 10
 
