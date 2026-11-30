@@ -135,6 +135,11 @@ def load_config(path: Path) -> tuple[dict, list[dict]]:
         if "id" not in src:
             src["id"] = urlparse(src["url"]).netloc
         src.setdefault("name", src["id"])
+        # category_rules: [*набір1, *набір2] -> один плоский список
+        flat = []
+        for r in src.get("category_rules") or []:
+            flat.extend(r if isinstance(r, list) else [r])
+        src["category_rules"] = flat
         sources.append(src)
     return feed, sources
 
@@ -225,6 +230,39 @@ def passes_filters(src: dict, entry: dict, text: str = "") -> bool:
     if src.get("include_keywords") and not text_matches(hay, src["include_keywords"]):
         return False
     return True
+
+
+def _rule_hit(rule: dict, text: str) -> bool:
+    """keywords - без урахування регістру; keywords_cs - з урахуванням (назви клубів: Рух, Колос)."""
+    t = text.lower()
+    hit = any(k.lower() in t for k in rule.get("keywords") or []) \
+        or any(re.search(rf"(?<!\w){re.escape(k)}(?!\w)", text) for k in rule.get("keywords_cs") or [])
+    if not hit:
+        return False
+    return not any(k.lower() in t for k in rule.get("exclude") or [])
+
+
+def match_categories(src: dict, title: str, summary: str) -> list[str] | None:
+    """Категорії за правилами category_rules.
+    Спочатку шукаємо збіг у заголовку, потім в описі.
+    None = новину треба відкинути (require_category: true і жодне правило не спрацювало)."""
+    base = list(src.get("categories") or [])
+    rules = src.get("category_rules") or []
+    if not rules:
+        return base
+    summary_text = BeautifulSoup(summary or "", "html.parser").get_text(" ")
+    for hay in (title, f"{title} {summary_text}"):
+        hits = [r["category"] for r in rules if _rule_hit(r, hay)]
+        if hits:
+            if not src.get("multi_category", False):
+                hits = hits[:1]
+            out = list(base)
+            for h in hits:  # category може бути рядком або списком
+                for c in (h if isinstance(h, list) else [h]):
+                    if c not in out:
+                        out.append(c)
+            return out
+    return None if src.get("require_category", False) else base
 
 
 # ---------------------------------------------------------------- extraction
@@ -358,7 +396,8 @@ def make_summary(html: str, limit: int = 300) -> str:
 
 
 # ---------------------------------------------------------------- per source
-def process_source(src: dict, state: dict, fetcher: Fetcher, max_age: timedelta) -> int:
+def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
+                   max_age: timedelta) -> int:
     lister = list_html if src.get("type") == "html" else list_rss
     entries = lister(src, fetcher)
     log.info("[%s] у списку: %d", src["id"], len(entries))
@@ -366,12 +405,18 @@ def process_source(src: dict, state: dict, fetcher: Fetcher, max_age: timedelta)
     for entry in entries[: int(src.get("max_items", 15))]:
         entry["link"] = clean_url(entry["link"])
         gid = guid_for(entry["link"])
-        if gid in state:
+        if gid in state or gid in rejected:
             continue
         if entry["date"] and now() - entry["date"] > max_age:
             continue
         if not passes_filters(src, entry):
             log.debug("  - фільтр: %s", entry["title"])
+            rejected[gid] = now().isoformat()
+            continue
+        cats = match_categories(src, entry["title"], entry.get("summary") or "")
+        if cats is None:
+            log.debug("  - без категорії: %s", entry["title"])
+            rejected[gid] = now().isoformat()
             continue
 
         art = {"content": "", "images": [], "title": None, "date": None, "status": "skipped"}
@@ -380,6 +425,7 @@ def process_source(src: dict, state: dict, fetcher: Fetcher, max_age: timedelta)
             time.sleep(float(src.get("delay", 0)))
             if art["status"] == "ok" and (src.get("include_keywords") or src.get("exclude_keywords")):
                 if not passes_filters(src, entry, BeautifulSoup(art["content"], "lxml").get_text(" ")):
+                    rejected[gid] = now().isoformat()
                     continue
 
         content = art["content"]
@@ -398,7 +444,7 @@ def process_source(src: dict, state: dict, fetcher: Fetcher, max_age: timedelta)
             "date": date.isoformat(),
             "source_id": src["id"],
             "source_name": src["name"],
-            "categories": list(src.get("categories") or []),
+            "categories": cats,
             "summary": make_summary(entry.get("summary") or content),
             "content": content,
             "images": images[:10],
@@ -487,6 +533,16 @@ def main() -> int:
         except json.JSONDecodeError:
             log.warning("state пошкоджений - починаємо з нуля")
 
+    rejected_file = out / "state" / "rejected.json"
+    rejected: dict = {}
+    if rejected_file.exists():
+        try:
+            rejected = json.loads(rejected_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            rejected = {}
+    if args.only:  # при ручній перевірці джерела - не використовуємо кеш відкинутих
+        rejected = {}
+
     only = set(args.only.split(",")) if args.only else None
     max_age = timedelta(hours=float(feed_cfg.get("max_age_hours", 72)))
     fetcher = Fetcher()
@@ -497,7 +553,7 @@ def main() -> int:
         if not src.get("enabled", True):
             continue
         try:
-            report[src["id"]] = process_source(src, state, fetcher, max_age)
+            report[src["id"]] = process_source(src, state, rejected, fetcher, max_age)
         except Exception as exc:  # noqa: BLE001 - одне джерело не валить увесь фід
             log.error("[%s] ПОМИЛКА: %s", src["id"], exc)
             report[src["id"]] = f"error: {exc}"
@@ -514,6 +570,8 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    rejected = {k: v for k, v in rejected.items() if datetime.fromisoformat(v) >= cutoff}
+    rejected_file.write_text(json.dumps(rejected), encoding="utf-8")
     (out / feed_cfg.get("output", "news_feed.xml")).write_bytes(build_xml(feed_cfg, items))
     (out / "state" / "last_run.json").write_text(
         json.dumps({"time": now().isoformat(), "added": report, "total": len(items)},
