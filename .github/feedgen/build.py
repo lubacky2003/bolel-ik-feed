@@ -50,7 +50,7 @@ IMG_EXT_TYPES = {
     ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
 }
 UTC = timezone.utc
-STATE_VERSION = 3   # збільшити - і всі збережені новини перезберуться з новою очисткою
+STATE_VERSION = 4   # збільшити - і всі збережені новини перезберуться з новою очисткою
 MERGE_LIST_KEYS = {"strip_phrases", "strip_regex", "cut_after", "remove_selectors",
                    "exclude_image_patterns", "exclude_url_patterns", "junk_class_patterns",
                    "remove_text_regex", "exclude_keywords"}
@@ -301,6 +301,9 @@ JUNK_ATTR_RE = re.compile(
     r"bet\w*|bookmaker|odds|caption|credit\w*|copyright|video\w*|player|embed\w*|gallery-nav"
     r")([\s_-]|$)", re.I)
 
+# слова всередині тексту (імена-посилання, виділення) ніколи не видаляємо як "службові"
+INLINE_TAGS = {"a", "span", "strong", "em", "b", "i", "u", "abbr", "mark", "small", "sup", "sub", "time"}
+
 JUNK_TAGS = ["script", "style", "noscript", "iframe", "video", "audio", "svg", "button",
              "form", "input", "select", "nav", "footer", "header", "aside", "template", "object"]
 
@@ -313,7 +316,8 @@ def preclean_page(soup: BeautifulSoup, src: dict) -> None:
     total = len(body.get_text(" ", strip=True)) or 1
     extra = [re.compile(p, re.I) for p in src.get("junk_class_patterns") or []]
     for el in body.find_all(True):
-        if getattr(el, "decomposed", False) or el.name in ("html", "body", "main", "article"):
+        if getattr(el, "decomposed", False) or el.name in ("html", "body", "main", "article") \
+                or el.name in INLINE_TAGS:
             continue
         attrs = " ".join(el.get("class") or []) + " " + (el.get("id") or "")
         if not attrs.strip():
@@ -339,6 +343,9 @@ def sanitize(html: str, src: dict, base: str, title: str = "") -> str:
         t.decompose()
     for sel in src.get("remove_selectors") or []:
         for el in body.select(sel):
+            # [class*='tags'] тощо не повинні зачіпати посилання-імена в тексті
+            if el.name in INLINE_TAGS and sel.startswith("[class"):
+                continue
             el.decompose()
     absolutize(body, base)
 
@@ -388,6 +395,9 @@ def sanitize(html: str, src: dict, base: str, title: str = "") -> str:
     if phrases or regexes:
         for el in body.find_all(["p", "li", "blockquote", "h2", "h3", "h4", "h5", "strong", "em", "div"]):
             if getattr(el, "decomposed", False):
+                continue
+            # обгортки з абзацами всередині не чіпаємо - лише кінцеві блоки
+            if el.name in ("div", "blockquote", "li") and el.find(["p", "div", "ul", "ol", "table", "h2", "h3", "h4"]):
                 continue
             txt = el.get_text(" ", strip=True)
             if not txt or len(txt) > 400:
