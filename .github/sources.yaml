@@ -1,99 +1,294 @@
 # =====================================================================
-#  Налаштування агрегатора новин
-#  Після зміни файлу просто зробіть commit - наступний запуск Actions
-#  (кожні 10 хв) збере фід з новими налаштуваннями.
+#  bolel-ik.com.ua - агрегатор спортивних новин
+#  Українські категорії - з українських джерел,
+#  зарубіжні ліги та види спорту - з джерел відповідних країн / федерацій.
+#  Після зміни файлу зробіть commit - Actions перезбере фід.
 # =====================================================================
 
 feed:
-  title: "Новини Харкова - агрегатор"
-  link: "https://example.com/"                 # сайт, до якого належить фід
-  description: "Зведена стрічка новин з різних джерел"
+  title: "Вболівальник - стрічка спортивних новин"
+  link: "https://bolel-ik.com.ua/"
+  description: "Зведена стрічка спортивних новин з українських і зарубіжних джерел"
   language: "uk"
-  ttl: 5                                       # хвилин, підказка для читалок
-  output: "news_feed.xml"                      # ім'я файлу на GitHub Pages
-  # повна адреса фіду (для atom:link self). Можна лишити порожнім.
-  self_url: "https://USERNAME.github.io/REPO/news_feed.xml"
-  max_items: 200                               # скільки новин тримати у фіді
-  max_age_hours: 72                            # старші новини випадають з фіду
+  ttl: 10
+  output: "news_feed.xml"
+  self_url: "https://lubacky2003.github.io/bolel-ik-feed/news_feed.xml"
+  max_items: 400
+  max_age_hours: 48
 
-# Значення за замовчуванням - діють для всіх джерел,
-# кожне джерело може перевизначити будь-який параметр.
 defaults:
   enabled: true
-  type: rss                  # rss | html
-  max_items: 15              # скільки свіжих новин брати з джерела за один запуск
-  full_text: true            # заходити на сторінку статті і витягувати повний текст
-  content_selector: ""       # CSS-селектор тексту статті ("" = автовизначення trafilatura)
-  title_selector: ""         # CSS-селектор заголовка на сторінці статті (якщо треба замінити заголовок з RSS)
-  image_selector: ""         # CSS-селектор головного фото ("" = og:image)
-  remove_selectors:          # що вирізати з тексту статті
-    - script
-    - style
-    - iframe
-    - form
-    - noscript
-    - ".adsbygoogle"
-    - ".share"
-    - ".social"
-  strip_phrases: []          # абзаци, що містять ці фрази, видаляються (промо Telegram тощо)
-  strip_regex: []            # те саме, але регулярні вирази
-  include_keywords: []       # якщо задано - беремо лише новини з цими словами (заголовок/текст)
-  exclude_keywords: []       # новини з цими словами пропускаються
-  exclude_url_patterns: []   # регулярки по URL, напр. "/video/", "/promo/"
-  min_text_length: 300       # коротший текст = помилка екстракції (тоді лишається опис з RSS)
-  categories: []             # <category> для кожної новини
-  links_nofollow: true       # rel="nofollow" для посилань у тексті
-  remove_links: false        # true = прибрати всі посилання з тексту, залишивши анкор
+  type: rss
+  max_items: 20
+  full_text: true
+  content_selector: ""
+  remove_selectors: [script, style, iframe, form, noscript, aside, figure.ad, ".adsbygoogle", ".share", ".social", ".related", ".banner"]
+  strip_phrases:
+    - "Telegram"
+    - "Телеграм"
+    - "WhatsApp"
+    - "Viber"
+    - "Підписуйтесь"
+    - "Підписуйтеся"
+    - "Читайте також"
+    - "Читайте нас"
+  strip_regex: []
+  include_keywords: []
+  exclude_keywords: []
+  exclude_url_patterns: ["/video/", "/photo/", "/live/", "/live-blog/", "/liveblog/"]
+  min_text_length: 300
+  categories: []
+  links_nofollow: true
+  remove_links: false
   timeout: 20
-  delay: 0.5                 # пауза між запитами до одного джерела, сек
-  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-  encoding: ""               # примусове кодування сторінок, напр. "windows-1251"
+  delay: 0.5
+
+# ---------------------------------------------------------------------
+# Правила категорій для загальних українських стрічок.
+# Перевіряється спочатку заголовок, потім опис; спрацьовує перше правило.
+# keywords - без урахування регістру, keywords_cs - з урахуванням (цілі слова).
+# ---------------------------------------------------------------------
+rules:
+  ua_football: &ua_football
+    - category: ["Футбол", "Кубок України"]
+      keywords: ["Кубок України", "Кубка України", "Кубку України", "Кубком України"]
+    - category: ["Футбол", "Збірна України"]
+      keywords: ["збірна України", "збірної України", "збірній України", "збірну України", "збірною України", "синьо-жовт"]
+    - category: ["Футбол", "Перша ліга"]
+      keywords: ["Перша ліга", "Першої ліги", "Першій лізі", "Першу лігу"]
+    - category: ["Футбол", "Друга ліга"]
+      keywords: ["Друга ліга", "Другої ліги", "Другій лізі", "Другу лігу"]
+    - category: ["Футбол", "УПЛ"]
+      keywords: ["УПЛ", "Прем'єр-ліги України", "Прем’єр-ліги України", "Української Прем'єр-ліги", "Української Прем’єр-ліги", "чемпіонату України"]
+      keywords_cs: ["Шахтар", "Шахтаря", "Шахтарем", "Динамо", "Полісся", "Кривбас", "Олександрія", "Олександрії", "Карпати", "Карпат", "ЛНЗ", "Рух", "Руху", "Зоря", "Зорі", "Металіст 1925", "Кудрівка", "Кудрівки", "Колос", "Колоса", "Оболонь", "Верес", "Вереса", "Епіцентр", "Полтава", "Полтави"]
+      exclude: ["Динамо Загреб", "Динамо Москва", "Динамо Бухарест", "Динамо Тбілісі", "Динамо Батумі", "Динамо Мінськ", "Динамо Брест"]
+
+  ua_other: &ua_other
+    - category: "Біатлон"
+      keywords: ["біатлон", "IBU"]
+    - category: "Теніс"
+      keywords: ["теніс", "WTA", "ATP", "Світоліна", "Костюк", "Ястремська", "Калініна", "Цуренко", "Снігур", "Старододубцева"]
+    - category: "Єдиноборства"
+      keywords: ["бокс", "Усик", "Ломаченко", "Гвоздик", "Беринчик", "Далакян", "UFC", "MMA", "ММА", "боротьб", "дзюдо", "карате"]
+    - category: "Хокей"
+      keywords: ["хокей", "НХЛ"]
+    - category: "Баскетбол"
+      keywords: ["баскетбол", "НБА", "Євроліг"]
+    - category: "Волейбол"
+      keywords: ["волейбол"]
+    - category: "Гандбол"
+      keywords: ["гандбол"]
+    - category: "Лижні перегони"
+      keywords: ["лижн"]
+    - category: "Плавання"
+      keywords: ["плаванн", "плавця", "плавчин"]
+    - category: "Важка атлетика"
+      keywords: ["важка атлетика", "важкої атлетики", "важкоатлет"]
+    - category: "Шахи"
+      keywords: ["шахіст", "шахов", "шахи"]
+    - category: "ОЛІМПІАДА"
+      keywords: ["Олімпіад", "олімпійськ"]
 
 sources:
 
-  # ---------- приклад RSS-джерела ----------
-  - id: suspilne
-    name: "Суспільне | Новини"
-    url: "https://suspilne.media/kharkiv/rss/all.rss"
-    categories: ["Харків"]
-    content_selector: ".c-article-content"
-    strip_phrases:
-      - "Читайте нас у Telegram"
-      - "Підписуйтеся на"
+  # ====================== УКРАЇНА ======================
 
-  - id: objectiv
-    name: "МГ «Обʼєктив»"
-    url: "https://www.objectiv.tv/feed/"
-    categories: ["Харків"]
-    exclude_url_patterns: ["/video/"]
+  - id: football_ua
+    name: "Football.ua"
+    url: "https://football.ua/rss2.ashx"
+    category_rules: *ua_football
+    require_category: true             # чужі ліги з football.ua не беремо
 
-  - id: atn
-    name: "АТН"
-    url: "https://atn.ua/rss"
-    categories: ["Харків"]
+  - id: sport_ua
+    name: "Sport.ua"
+    url: "https://sport.ua/uk/rss/all"
+    max_items: 20
+    category_rules: [*ua_football, *ua_other]
+    require_category: true
+
+  - id: ukrinform_sport
+    name: "Укрінформ Спорт"
+    url: "https://www.ukrinform.ua/rss/rubric-sports"
+    max_items: 30
+    category_rules: [*ua_football, *ua_other]
+    require_category: true
+
+  # ====================== ЄВРОКУБКИ / ЗБІРНІ (УЄФА) ======================
+
+  - id: uefa_ucl
+    name: "UEFA.com"
+    url: "https://www.uefa.com/rss/uefachampionsleague/rss.xml"
+    categories: ["Футбол", "Ліга чемпіонів"]
     max_items: 10
 
-  # ---------- приклад джерела без RSS (парсинг сторінки-списку) ----------
-  - id: example_html
-    name: "Приклад сайту без RSS"
-    enabled: false                     # увімкніть після налаштування селекторів
-    type: html
-    url: "https://example.com/news/"
-    list:
-      item_selector: ".news-list .item"      # блок однієї новини у списку
-      link_selector: "a"                     # посилання всередині блоку
-      title_selector: ".title"               # заголовок (якщо нема - текст посилання)
-      date_selector: "time"                  # дата (необов'язково)
-      date_attr: "datetime"                  # атрибут з датою; "" = текст елемента
-      image_selector: "img"                  # прев'ю (необов'язково)
-    content_selector: ".article-body"
-    date_page_selector: "meta[property='article:published_time']"   # дата зі сторінки статті
-    categories: ["Харків"]
+  - id: uefa_uel
+    name: "UEFA.com"
+    url: "https://www.uefa.com/rss/uefaeuropaleague/rss.xml"
+    categories: ["Футбол", "Ліга Європи"]
+    max_items: 10
 
-  # ---------- приклад фільтра за ключовими словами ----------
-  - id: ukrinform_kharkiv
-    name: "Укрінформ"
-    enabled: false
-    url: "https://www.ukrinform.ua/rss/block-lastnews"
-    include_keywords: ["Харків", "Харківщин"]
-    categories: ["Харків"]
+  - id: uefa_uecl
+    name: "UEFA.com"
+    url: "https://www.uefa.com/rss/uefaconferenceleague/rss.xml"
+    categories: ["Футбол", "Ліга конференцій"]
+    max_items: 10
+
+  - id: uefa_unl
+    name: "UEFA.com"
+    url: "https://www.uefa.com/rss/uefanationsleague/rss.xml"
+    categories: ["Футбол", "Ліга націй"]
+    max_items: 10
+
+  # ====================== АНГЛІЯ ======================
+
+  - id: bbc_epl
+    name: "BBC Sport"
+    url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
+    categories: ["Футбол", "АПЛ"]
+    content_selector: "article"
+
+  - id: sky_epl
+    name: "Sky Sports"
+    url: "https://www.skysports.com/rss/11661"
+    categories: ["Футбол", "АПЛ"]
+
+  # ====================== ІСПАНІЯ ======================
+
+  - id: marca_laliga
+    name: "Marca"
+    url: "https://e00-marca.uecdn.es/rss/futbol/primera-division.xml"
+    categories: ["Футбол", "Ла Ліга"]
+
+  - id: as_laliga
+    name: "AS"
+    url: "https://feeds.as.com/mrss-s/pages/as/site/as.com/section/futbol/subsection/primera/"
+    categories: ["Футбол", "Ла Ліга"]
+
+  # ====================== ІТАЛІЯ ======================
+
+  - id: gazzetta_seriea
+    name: "La Gazzetta dello Sport"
+    url: "https://www.gazzetta.it/rss/calcio.xml"
+    categories: ["Футбол", "Серія А"]
+
+  - id: cds_seriea
+    name: "Corriere dello Sport"
+    url: "https://www.corrieredellosport.it/rss/calcio/serie-a"
+    categories: ["Футбол", "Серія А"]
+
+  # ====================== НІМЕЧЧИНА ======================
+
+  - id: kicker_bl
+    name: "kicker"
+    url: "https://newsfeed.kicker.de/news/bundesliga"
+    categories: ["Футбол", "Бундесліга"]
+
+  - id: sportschau_bl
+    name: "Sportschau"
+    url: "https://www.sportschau.de/fussball/bundesliga/index~rss2.xml"
+    categories: ["Футбол", "Бундесліга"]
+
+  # ====================== ФРАНЦІЯ ======================
+
+  - id: lequipe_l1
+    name: "L'Équipe"
+    url: "https://dwh.lequipe.fr/api/edito/rss?path=/Football/Ligue-1/"
+    categories: ["Футбол", "Ліга 1"]
+
+  - id: rmc_l1
+    name: "RMC Sport"
+    url: "https://rmcsport.bfmtv.com/rss/football/ligue-1/"
+    categories: ["Футбол", "Ліга 1"]
+
+  # ====================== ІНШІ ВИДИ СПОРТУ ======================
+
+  - id: sportschau_biathlon
+    name: "Sportschau"
+    url: "https://www.sportschau.de/wintersport/biathlon/index~rss2.xml"
+    categories: ["Біатлон"]
+    max_items: 10
+
+  - id: espn_nba
+    name: "ESPN"
+    url: "https://www.espn.com/espn/rss/nba/news"
+    categories: ["Баскетбол"]
+    max_items: 10
+
+  - id: eurohoops
+    name: "Eurohoops"
+    url: "https://www.eurohoops.net/en/feed/"
+    categories: ["Баскетбол"]
+    max_items: 10
+
+  - id: espn_tennis
+    name: "ESPN"
+    url: "https://www.espn.com/espn/rss/tennis/news"
+    categories: ["Теніс"]
+    max_items: 10
+
+  - id: bbc_tennis
+    name: "BBC Sport"
+    url: "https://feeds.bbci.co.uk/sport/tennis/rss.xml"
+    categories: ["Теніс"]
+    content_selector: "article"
+    max_items: 10
+
+  - id: espn_nhl
+    name: "ESPN"
+    url: "https://www.espn.com/espn/rss/nhl/news"
+    categories: ["Хокей"]
+    max_items: 10
+
+  - id: volleyballmag
+    name: "Volleyball Magazine"
+    url: "https://volleyballmag.com/feed/"
+    categories: ["Волейбол"]
+    max_items: 8
+
+  - id: handball_planet
+    name: "Handball Planet"
+    url: "https://www.handball-planet.com/feed/"
+    categories: ["Гандбол"]
+    max_items: 8
+
+  - id: espn_boxing
+    name: "ESPN"
+    url: "https://www.espn.com/espn/rss/boxing/news"
+    categories: ["Єдиноборства"]
+    max_items: 10
+
+  - id: mmafighting
+    name: "MMA Fighting"
+    url: "https://www.mmafighting.com/rss/current"
+    categories: ["Єдиноборства"]
+    max_items: 10
+
+  - id: f1_official
+    name: "Formula 1"
+    url: "https://www.formula1.com/en/latest/all.xml"
+    categories: ["Формула-1"]
+    max_items: 10
+
+  - id: motorsport_f1
+    name: "Motorsport.com"
+    url: "https://www.motorsport.com/rss/f1/news/"
+    categories: ["Формула-1"]
+    max_items: 10
+
+  - id: chesscom
+    name: "Chess.com"
+    url: "https://www.chess.com/rss/news"
+    categories: ["Шахи"]
+    max_items: 6
+
+  - id: swimswam
+    name: "SwimSwam"
+    url: "https://swimswam.com/feed/"
+    categories: ["Плавання"]
+    max_items: 6
+
+  - id: fasterskier
+    name: "FasterSkier"
+    url: "https://fasterskier.com/feed/"
+    categories: ["Лижні перегони"]
+    max_items: 6
