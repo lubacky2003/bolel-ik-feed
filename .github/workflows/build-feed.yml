@@ -2,13 +2,15 @@ name: Build news feed
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: build-feed
@@ -17,7 +19,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,12 +46,10 @@ jobs:
           SCRIPT=$(find . -path ./site -prune -o -path '*feedgen/build.py' -print | head -1)
           CONFIG=$(find . -path ./site -prune -o -name sources.yaml -print | head -1)
           echo "script: $SCRIPT  config: $CONFIG"
-          if [ -z "$SCRIPT" ] || [ -z "$CONFIG" ]; then
-            echo "Не найден feedgen/build.py или sources.yaml"; ls -R . | head -50; exit 1
-          fi
           python "$SCRIPT" --config "$CONFIG" --out site
 
-      - name: Publish to gh-pages
+      # стан (зібрані новини) зберігаємо в гілці gh-pages
+      - name: Save state to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -56,3 +59,11 @@ jobs:
           user_name: "github-actions[bot]"
           user_email: "github-actions[bot]@users.noreply.github.com"
           commit_message: "feed update"
+
+      # публікація на Pages напряму через Actions (без ліміту 10 збірок/год)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site
+      - id: deploy
+        uses: actions/deploy-pages@v4
