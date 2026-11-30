@@ -193,26 +193,46 @@ sources:
   - id: uefa_ucl
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefachampionsleague/rss.xml"
+    timeout: 60
     categories: ["Футбол", "Ліга чемпіонів"]
     max_items: 10
 
   - id: uefa_uel
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefaeuropaleague/rss.xml"
+    timeout: 60
     categories: ["Футбол", "Ліга Європи"]
     max_items: 10
 
   - id: uefa_uecl
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefaconferenceleague/rss.xml"
+    timeout: 60
     categories: ["Футбол", "Ліга конференцій"]
     max_items: 10
 
   - id: uefa_unl
     name: "UEFA.com"
     url: "https://www.uefa.com/rss/uefanationsleague/rss.xml"
+    timeout: 60
     categories: ["Футбол", "Ліга націй"]
     max_items: 10
+
+  - id: bbc_european
+    name: "BBC Sport"
+    url: "https://feeds.bbci.co.uk/sport/football/european/rss.xml"
+    content_selector: "article"
+    strip_phrases: ["BBC Sport", "Listen to", "Watch:", "Get involved"]
+    category_rules:
+      - category: ["Футбол", "Ліга чемпіонів"]
+        keywords: ["Champions League"]
+      - category: ["Футбол", "Ліга Європи"]
+        keywords: ["Europa League"]
+      - category: ["Футбол", "Ліга конференцій"]
+        keywords: ["Conference League"]
+      - category: ["Футбол", "Ліга націй"]
+        keywords: ["Nations League"]
+    require_category: true
 
   # ====================== АНГЛІЯ ======================
 
@@ -341,7 +361,7 @@ sources:
 
   - id: mmafighting
     name: "MMA Fighting"
-    url: "https://www.mmafighting.com/rss/current"
+    url: "https://www.mmafighting.com/rss/index.xml"
     categories: ["Єдиноборства"]
     max_items: 10
 
@@ -361,9 +381,10 @@ sources:
     categories: ["Формула-1"]
     max_items: 10
 
-  - id: chesscom
-    name: "Chess.com"
-    url: "https://www.chess.com/rss/news"
+  - id: chessbase
+    name: "ChessBase"
+    url: "https://en.chessbase.com/feed"
+    exclude_keywords: ["ChessBase 2", "Fritz", "Catalog", "DVD", "Shop", "Premium", "Video course"]
     categories: ["Шахи"]
     max_items: 6
 
