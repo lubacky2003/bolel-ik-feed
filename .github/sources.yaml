@@ -105,14 +105,14 @@ defaults:
   unwrap_internal_links: true   # посилання на інші статті сайту-джерела -> звичайний текст
   # картинки, які не потрапляють у фід (логотипи, аватари, іконки, шаблони)
   exclude_image_patterns: ["logo", "avatar", "profile", "author", "icon", "sprite", "placeholder",
-                           "pixel", "banner", "widget", "template", "\\.svg", "\\.gif", "1x1", "emoji", "store/"]
+                           "pixel", "banner", "widget", "template", "_gsc_", "\\.svg", "\\.gif", "1x1", "emoji", "store/"]
   junk_class_patterns: []       # додаткові regex для класів службових блоків
   # фрагменти тексту, що вирізаються (згадки сайту-джерела). Для кожного джерела можна додати свої.
   remove_text_regex:
     - "[,(-–—]?\\s*(повідомляє|пише|передає|інформує|за даними|з посиланням на)\\s+(видання|сайт|портал|кореспондент)\\s*[^.,;)]*[)]?"
   include_keywords: []
   exclude_keywords: []
-  exclude_url_patterns: ["/video/", "/photo/", "/live/", "/live-blog/", "/liveblog/", "/online/", "/podcast", "/gallery/"]
+  exclude_url_patterns: ["/video/", "/video-", "/videos/", "/photo/", "betting", "/paris-sportifs/", "/live/", "/live-blog/", "/liveblog/", "/online/", "/podcast", "/gallery/"]
   min_text_length: 300
   categories: []
   links_nofollow: true
@@ -233,6 +233,7 @@ sources:
   - id: bbc_european
     name: "BBC Sport"
     url: "https://feeds.bbci.co.uk/sport/football/european/rss.xml"
+    strip_regex: ["^By ?[A-Z]", "^Published\\b", "^\\d+ (minutes?|hours?|days?) ago$"]
     content_selector: "article"
     strip_phrases: ["BBC Sport", "Listen to", "Watch:", "Get involved"]
     category_rules:
@@ -251,6 +252,7 @@ sources:
   - id: bbc_epl
     name: "BBC Sport"
     url: "https://feeds.bbci.co.uk/sport/football/premier-league/rss.xml"
+    strip_regex: ["^By ?[A-Z]", "^Published\\b", "^\\d+ (minutes?|hours?|days?) ago$", "^(Sports editor|Chief football writer|Senior football correspondent|.* reporter)$"]
     strip_phrases: ["BBC Sport", "Match of the Day", "Listen to", "Watch:", "Get involved"]
     categories: ["Футбол", "АПЛ"]
     content_selector: "article"
@@ -307,6 +309,7 @@ sources:
   - id: rmc_l1
     name: "RMC Sport"
     url: "https://rmcsport.bfmtv.com/rss/football/ligue-1/"
+    exclude_url_patterns: ["_VN-", "/video"]
     categories: ["Футбол", "Ліга 1"]
 
   # ====================== ІНШІ ВИДИ СПОРТУ ======================
@@ -327,6 +330,7 @@ sources:
   - id: eurohoops
     name: "Eurohoops"
     url: "https://www.eurohoops.net/en/feed/"
+    strip_phrases: ["By Eurohoops team", "Preferred Basketball Source", "info@eurohoops.net"]
     categories: ["Баскетбол"]
     max_items: 10
 
@@ -340,6 +344,7 @@ sources:
   - id: bbc_tennis
     name: "BBC Sport"
     url: "https://feeds.bbci.co.uk/sport/tennis/rss.xml"
+    strip_regex: ["^By ?[A-Z]", "^Published\\b", "^\\d+ (minutes?|hours?|days?) ago$"]
     strip_phrases: ["BBC Sport", "Listen to", "Watch:", "Get involved"]
     categories: ["Теніс"]
     content_selector: "article"
@@ -403,6 +408,7 @@ sources:
   - id: swimswam
     name: "SwimSwam"
     url: "https://swimswam.com/feed/"
+    strip_phrases: ["SwimSwam’s Picks", "SwimSwam's Picks"]
     categories: ["Плавання"]
     max_items: 6
 
