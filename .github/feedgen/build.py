@@ -49,6 +49,10 @@ IMG_EXT_TYPES = {
     ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
 }
 UTC = timezone.utc
+STATE_VERSION = 2   # збільшити - і всі збережені новини перезберуться з новою очисткою
+MERGE_LIST_KEYS = {"strip_phrases", "strip_regex", "cut_after", "remove_selectors",
+                   "exclude_image_patterns", "exclude_url_patterns", "junk_class_patterns",
+                   "remove_text_regex", "exclude_keywords"}
 BUILTIN_DEFAULTS = {
     "enabled": True, "type": "rss", "max_items": 15, "full_text": True,
     "content_selector": "", "title_selector": "", "image_selector": "",
@@ -131,7 +135,12 @@ def load_config(path: Path) -> tuple[dict, list[dict]]:
     sources = []
     for raw in cfg.get("sources", []):
         src = copy.deepcopy(defaults)
-        src.update(raw)
+        for k, v in raw.items():
+            # списки фільтрів ДОПОВНЮЮТЬ значення з defaults (replace_lists: true - замінюють)
+            if k in MERGE_LIST_KEYS and isinstance(v, list) and not raw.get("replace_lists"):
+                src[k] = list(src.get(k) or []) + [x for x in v if x not in (src.get(k) or [])]
+            else:
+                src[k] = v
         if "id" not in src:
             src["id"] = urlparse(src["url"]).netloc
         src.setdefault("name", src["id"])
@@ -279,45 +288,183 @@ def absolutize(soup: BeautifulSoup, base: str) -> None:
             a["href"] = urljoin(base, a["href"])
 
 
-def sanitize(html: str, src: dict, base: str) -> str:
+# класи/id службових блоків: реклама, схожі статті, поділитися, автор, теги, коментарі...
+JUNK_ATTR_RE = re.compile(
+    r"(^|[\s_-])("
+    r"ad|ads|adv|advert\w*|banner\w*|sponsor\w*|promo\w*|teaser\w*|outbrain|taboola|"
+    r"related|recommend\w*|read-?more|readmore|also|more-news|other-news|similar|popular|"
+    r"most-?read|trending|next-?up|latest|news-?list|"
+    r"share\w*|social\w*|subscribe\w*|newsletter\w*|telegram|follow|"
+    r"author\w*|byline|bio|avatar|tags?|tag-list|breadcrumbs?|comments?|disqus|rating|"
+    r"nav\w*|menu|sidebar|widget\w*|footer|header|cookie\w*|consent|modal|popup|"
+    r"bet\w*|bookmaker|odds|caption|credit\w*|copyright|video\w*|player|embed\w*|gallery-nav"
+    r")([\s_-]|$)", re.I)
+
+JUNK_TAGS = ["script", "style", "noscript", "iframe", "video", "audio", "svg", "button",
+             "form", "input", "select", "nav", "footer", "header", "aside", "template", "object"]
+
+
+def preclean_page(soup: BeautifulSoup, src: dict) -> None:
+    """Чистимо всю сторінку ДО виділення тексту."""
+    for t in soup.find_all(JUNK_TAGS):
+        t.decompose()
+    body = soup.body or soup
+    total = len(body.get_text(" ", strip=True)) or 1
+    extra = [re.compile(p, re.I) for p in src.get("junk_class_patterns") or []]
+    for el in body.find_all(True):
+        if getattr(el, "decomposed", False) or el.name in ("html", "body", "main", "article"):
+            continue
+        attrs = " ".join(el.get("class") or []) + " " + (el.get("id") or "")
+        if not attrs.strip():
+            continue
+        if JUNK_ATTR_RE.search(attrs) or any(r.search(attrs) for r in extra):
+            # захист: не видаляти блок, що містить більшість тексту сторінки
+            if len(el.get_text(" ", strip=True)) < total * 0.4:
+                el.decompose()
+
+
+def _is_link_only(el) -> bool:
+    txt = el.get_text(" ", strip=True)
+    if not txt:
+        return False
+    link_txt = " ".join(a.get_text(" ", strip=True) for a in el.find_all("a"))
+    return len(link_txt) >= len(txt) * 0.8
+
+
+def sanitize(html: str, src: dict, base: str, title: str = "") -> str:
     soup = BeautifulSoup(html, "lxml")
     body = soup.body or soup
+    for t in body.find_all(JUNK_TAGS):
+        t.decompose()
     for sel in src.get("remove_selectors") or []:
         for el in body.select(sel):
             el.decompose()
     absolutize(body, base)
-    # прибираємо абзаци з промо-фразами
+
+    # 1. обрізаємо все, починаючи з заголовка "Читайте також", "Related Articles"...
+    cut = [p.lower() for p in src.get("cut_after") or []]
+    if cut:
+        for el in body.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "strong", "span"]):
+            if getattr(el, "decomposed", False):
+                continue
+            txt = el.get_text(" ", strip=True).lower().rstrip(":").strip()
+            if not txt or len(txt) >= 60:
+                continue
+            m = next((c for c in cut if txt.startswith(c)), None)
+            if m is None:
+                continue
+            # "Читайте також: <посилання>" усередині тексту - видаляємо тільки цей рядок
+            if el.find("a") is not None or len(txt) > len(m) + 3:
+                el.decompose()
+                continue
+            if True:  # заголовок блоку ("Схожі новини") - ріжемо від нього до кінця
+                node = el
+                while node.parent is not None and node.parent is not body and \
+                        len(node.parent.get_text(strip=True)) == len(node.get_text(strip=True)):
+                    node = node.parent
+                total = len(body.get_text(strip=True)) or 1
+                before = sum(len(s.strip()) for s in node.find_all_previous(string=True))
+                if before > total * 0.3:   # блок у нижній частині - ріжемо все після нього
+                    for sib in list(node.find_next_siblings()):
+                        sib.decompose()
+                    node.decompose()
+                    break
+                node.decompose()
+
+    # 2б. видаляємо фрагменти тексту (згадки джерела: "- повідомляє Sport.ua" тощо)
+    rtr = [re.compile(r, re.I) for r in src.get("remove_text_regex") or []]
+    if rtr:
+        for node in body.find_all(string=True):
+            new_txt = str(node)
+            for r in rtr:
+                new_txt = r.sub("", new_txt)
+            if new_txt != str(node):
+                node.replace_with(new_txt)
+
+    # 2. абзаци з промо-фразами
     phrases = [p.lower() for p in src.get("strip_phrases") or []]
     regexes = [re.compile(r, re.I) for r in src.get("strip_regex") or []]
     if phrases or regexes:
-        for el in body.find_all(["p", "div", "li", "blockquote", "h2", "h3", "h4", "strong"]):
+        for el in body.find_all(["p", "li", "blockquote", "h2", "h3", "h4", "h5", "strong", "em", "div"]):
             if getattr(el, "decomposed", False):
                 continue
             txt = el.get_text(" ", strip=True)
+            if not txt or len(txt) > 400:
+                continue
             low = txt.lower()
-            if (any(p in low for p in phrases) or any(r.search(txt) for r in regexes)) and len(txt) < 400:
+            if any(p in low for p in phrases) or any(r.search(txt) for r in regexes):
                 el.decompose()
-    # посилання
+
+    # 3. заголовок статті в тексті (h1 і повтор заголовка)
+    for h in body.find_all("h1"):
+        h.decompose()
+    if title:
+        tnorm = re.sub(r"\W+", "", title.lower())
+        for el in body.find_all(["h2", "h3", "p"], limit=3):
+            if re.sub(r"\W+", "", el.get_text().lower()) == tnorm:
+                el.decompose()
+
+    # 4. абзаци/списки, що складаються лише з посилань ("Читайте: ...", блоки схожих новин)
+    if src.get("remove_link_blocks", True):
+        for el in body.find_all(["p", "li", "div", "h3", "h4"]):
+            if getattr(el, "decomposed", False):
+                continue
+            if el.find("img"):
+                continue
+            if _is_link_only(el) and len(el.get_text(strip=True)) < 250:
+                el.decompose()
+        for lst in body.find_all(["ul", "ol"]):
+            if getattr(lst, "decomposed", False):
+                continue
+            items = lst.find_all("li")
+            if items and sum(_is_link_only(li) for li in items) >= len(items) * 0.6:
+                lst.decompose()
+
+    # 5. підписи до фото, джерела фото
+    if src.get("remove_captions", True):
+        for el in body.find_all(["figcaption", "cite", "small"]):
+            el.decompose()
+        for img in body.find_all("img"):
+            img["alt"] = ""
+    for fig in body.find_all("figure"):
+        fig.unwrap()
+
+    # 6. сміттєві картинки: логотипи, аватари авторів, іконки, шаблони
+    img_pats = [re.compile(p, re.I) for p in src.get("exclude_image_patterns") or []]
+    for img in body.find_all("img"):
+        s = img.get("src", "")
+        if any(r.search(s) for r in img_pats):
+            img.decompose()
+
+    # 7. посилання
+    src_host = urlparse(base).netloc.replace("www.", "")
     for a in body.find_all("a"):
-        if src.get("remove_links"):
-            a.unwrap()
+        href = a.get("href", "")
+        host = urlparse(href).netloc.replace("www.", "")
+        if src.get("remove_links") or not href or href.startswith("#") \
+                or (src.get("unwrap_internal_links", True) and (not host or host == src_host)):
+            a.unwrap()   # внутрішні посилання сайту-джерела -> звичайний текст
             continue
         if src.get("links_nofollow", True):
-            host = urlparse(a.get("href", "")).netloc
-            if host and host != urlparse(base).netloc:
-                a["rel"] = "nofollow noopener"
-                a["target"] = "_blank"
-    # чистимо атрибути (class/style/id) - залишаємо тільки потрібні
+            a["rel"] = "nofollow noopener"
+            a["target"] = "_blank"
+
+    # 8. атрибути
     keep = {"a": {"href", "rel", "target"}, "img": {"src", "alt"},
-            "iframe": {"src"}, "td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}}
+            "td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}}
     for el in body.find_all(True):
         allowed = keep.get(el.name, set())
         el.attrs = {k: v for k, v in el.attrs.items() if k in allowed}
-    # порожні теги
-    for el in body.find_all(["p", "div", "span"]):
+
+    # 9. div/span -> прибираємо обгортки, порожні теги
+    for el in body.find_all(["span", "section", "article", "main", "font"]):
+        el.unwrap()
+    for el in body.find_all(["p", "div", "li", "ul", "ol", "h2", "h3", "h4", "strong", "em", "b", "i", "blockquote"]):
         if not el.get_text(strip=True) and not el.find("img"):
             el.decompose()
+
     html = "".join(str(c) for c in body.contents) if body.name in ("body", "[document]") else str(body)
+    html = re.sub(r"(\s*<br/?>\s*){2,}", "<br/>", html)
     return html.strip()
 
 
@@ -343,7 +490,7 @@ def extract_article(src: dict, entry: dict, fetcher: Fetcher) -> dict:
         og = soup.select_one("meta[property='og:image']") or soup.select_one("meta[name='twitter:image']")
         if og is not None:
             main_img = og.get("content")
-    if main_img:
+    if main_img and not any(re.search(p, main_img, re.I) for p in src.get("exclude_image_patterns") or []):
         res["images"].append(urljoin(entry["link"], main_img))
 
     if src.get("title_selector"):
@@ -360,20 +507,23 @@ def extract_article(src: dict, entry: dict, fetcher: Fetcher) -> dict:
         if m is not None:
             res["date"] = parse_date(m.get("content"))
 
+    preclean_page(soup, src)
     raw = ""
     if src.get("content_selector"):
-        el = soup.select_one(src["content_selector"])
-        if el is not None:
-            raw = str(el)
+        for sel in [x.strip() for x in src["content_selector"].split("||")]:
+            el = soup.select_one(sel)
+            if el is not None:
+                raw = str(el)
+                break
     if not raw and trafilatura is not None:
-        raw = trafilatura.extract(page, url=entry["link"], output_format="html",
+        raw = trafilatura.extract(str(soup), url=entry["link"], output_format="html",
                                   include_images=True, include_links=True,
                                   include_tables=True, favor_precision=True) or ""
     if not raw:
         res["status"] = "failed"
         return res
 
-    html = sanitize(raw, src, entry["link"])
+    html = sanitize(raw, src, entry["link"], entry.get("title", ""))
     text_len = len(BeautifulSoup(html, "lxml").get_text(" ", strip=True))
     if text_len < int(src.get("min_text_length", 0)):
         res["status"] = "short"
@@ -431,7 +581,7 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
         content = art["content"]
         if not content:
             fallback = entry.get("rss_content") or entry.get("summary") or ""
-            content = sanitize(fallback, src, entry["link"]) if fallback else ""
+            content = sanitize(fallback, src, entry["link"], entry["title"]) if fallback else ""
         images = list(art["images"])
         if entry.get("image") and entry["image"] not in images:
             images.insert(0, urljoin(entry["link"], entry["image"]))
@@ -450,6 +600,7 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
             "images": images[:10],
             "extraction": art["status"],
             "fetched": now().isoformat(),
+            "v": STATE_VERSION,
         }
         state[gid] = item
         added += 1
@@ -532,6 +683,7 @@ def main() -> int:
             state = json.loads(state_file.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             log.warning("state пошкоджений - починаємо з нуля")
+    state = {k: v for k, v in state.items() if v.get("v") == STATE_VERSION}
 
     rejected_file = out / "state" / "rejected.json"
     rejected: dict = {}
