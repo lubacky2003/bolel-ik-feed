@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import copy
 import hashlib
 import json
@@ -38,6 +39,14 @@ except ImportError:  # trafilatura необов'язковий
     trafilatura = None
 
 log = logging.getLogger("feedgen")
+
+
+class FetchTimeout(Exception):
+    pass
+
+
+def _fetch_alarm(signum, frame):
+    raise FetchTimeout()
 
 NS = {
     "content": "http://purl.org/rss/1.0/modules/content/",
@@ -112,19 +121,63 @@ class Fetcher:
     def __init__(self):
         self.session = requests.Session()
 
+    MAX_BYTES = 6 * 1024 * 1024
+
     def get(self, url: str, src: dict) -> requests.Response:
+        """Жорсткий ліміт часу на все завантаження (SIGALRM), зовнішній сторож відновлюється."""
+        limit = max(5, int(float(src["timeout"]) * 2))
+        prev_handler = signal.signal(signal.SIGALRM, _fetch_alarm)
+        prev_left = signal.alarm(0)
+        started = time.monotonic()
+        signal.alarm(min(limit, prev_left) if prev_left else limit)
+        try:
+            return self._get(url, src)
+        except FetchTimeout:
+            if prev_left and time.monotonic() - started >= prev_left - 1:
+                raise ItemTimeout()
+            raise RuntimeError(f"завантаження довше {limit} с")
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, prev_handler)
+            if prev_left:
+                signal.alarm(max(1, int(prev_left - (time.monotonic() - started))))
+
+    def _get(self, url: str, src: dict) -> requests.Response:
+        timeout = float(src["timeout"])
         r = self.session.get(
             url,
             headers={"User-Agent": src["user_agent"],
                      "Accept-Language": "uk,ru;q=0.8,en;q=0.5"},
-            timeout=src["timeout"],
+            timeout=(10, timeout), stream=True,
         )
         r.raise_for_status()
+        # загальний ліміт часу і розміру (timeout у requests - це лише пауза між пакетами)
+        started, buf = time.monotonic(), bytearray()
+        for chunk in r.iter_content(chunk_size=None):
+            buf.extend(chunk)
+            if len(buf) > self.MAX_BYTES:
+                r.close()
+                raise RuntimeError(f"занадто велика сторінка (> {self.MAX_BYTES // 1048576} МБ)")
+            if time.monotonic() - started > timeout * 2:
+                r.close()
+                raise RuntimeError(f"завантаження довше {int(timeout * 2)} с")
+        r._content = bytes(buf)
         if src.get("encoding"):
             r.encoding = src["encoding"]
         elif r.encoding and r.encoding.lower() == "iso-8859-1":
             r.encoding = r.apparent_encoding
         return r
+
+
+class ItemTimeout(Exception):
+    pass
+
+
+def _alarm(signum, frame):
+    raise ItemTimeout()
+
+
+DEADLINE = [float("inf")]  # time.monotonic(), після якого нові статті не беремо
 
 
 # ---------------------------------------------------------------- config
@@ -665,9 +718,22 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
                 stats["duplicates"] = stats.get("duplicates", 0) + 1
                 continue
 
+        if time.monotonic() > DEADLINE[0]:
+            log.warning("[%s] вичерпано час запуску - решту новин візьмемо наступного разу", src["id"])
+            break
+
         art = {"content": "", "images": [], "title": None, "date": None, "status": "skipped"}
         if src.get("full_text", True):
-            art = extract_article(src, entry, fetcher)
+            signal.signal(signal.SIGALRM, _alarm)
+            signal.alarm(int(src.get("item_time_limit", 60)))
+            try:
+                art = extract_article(src, entry, fetcher)
+            except ItemTimeout:
+                log.warning("  ! завис на статті, пропускаю: %s", entry["link"])
+                rejected[gid] = now().isoformat()
+                continue
+            finally:
+                signal.alarm(0)
             time.sleep(float(src.get("delay", 0)))
             if art["status"] == "ok" and (src.get("include_keywords") or src.get("exclude_keywords")):
                 if not passes_filters(src, entry, BeautifulSoup(art["content"], "lxml").get_text(" ")):
@@ -842,8 +908,12 @@ def main() -> int:
     fetcher = Fetcher()
     report = {}
     stats: dict = {}
+    DEADLINE[0] = time.monotonic() + float(feed_cfg.get("run_budget_sec", 480))
     for src in sources:
         if only and src["id"] not in only:
+            continue
+        if time.monotonic() > DEADLINE[0]:
+            report[src["id"]] = "skipped: час запуску вичерпано"
             continue
         if not src.get("enabled", True):
             continue
