@@ -41,6 +41,7 @@ jobs:
         run: pip install feedparser requests beautifulsoup4 lxml pyyaml python-dateutil trafilatura
 
       - name: Build feed
+        timeout-minutes: 11
         run: |
           rm -rf site/.git
           SCRIPT=$(find . -path ./site -prune -o -path '*feedgen/build.py' -print | head -1)
