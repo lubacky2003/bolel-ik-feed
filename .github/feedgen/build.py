@@ -249,6 +249,20 @@ def list_html(src: dict, fetcher: Fetcher) -> list[dict]:
     r = fetcher.get(src["url"], src)
     soup = BeautifulSoup(r.text, "lxml")
     out, seen = [], set()
+    # простий режим: усі посилання сторінки, адреса яких підходить під регулярку (без CSS-селекторів)
+    if conf.get("link_regex"):
+        rx = re.compile(conf["link_regex"])
+        for a in soup.find_all("a", href=True):
+            link = urljoin(src["url"], a["href"]).split("#")[0]
+            if link in seen or not rx.search(link):
+                continue
+            title = a.get_text(" ", strip=True)
+            if len(title) < int(conf.get("min_title", 20)):
+                continue  # посилання-картинки, "Читати далі" тощо
+            seen.add(link)
+            out.append({"link": link, "title": title, "summary": "", "rss_content": "",
+                        "date": None, "image": None})
+        return out
     for block in soup.select(conf.get("item_selector", "article")):
         a = block.select_one(conf.get("link_selector", "a")) if conf.get("link_selector", "a") else block
         if a is None or not a.get("href"):
@@ -758,6 +772,9 @@ def process_source(src: dict, state: dict, rejected: dict, fetcher: Fetcher,
                 continue
 
         date = entry["date"] or art["date"] or now()
+        if now() - date > max_age:  # стара стаття (дату дізналися лише зі сторінки) - більше не завантажуємо
+            rejected[gid] = now().isoformat()
+            continue
         item = {
             "guid": gid,
             "link": entry["link"],
