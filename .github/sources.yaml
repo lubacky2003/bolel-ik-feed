@@ -197,6 +197,29 @@ sources:
     category_rules: [*ua_football, *ua_other]
     require_category: true
 
+  # Теніс і бокс з українськими спортсменами - сторінки тегів Укрінформу (RSS по тегах немає)
+  - id: ukrinform_tennis
+    name: "Укрінформ Теніс"
+    type: html
+    url: "https://www.ukrinform.ua/tag-tenis"
+    list:
+      link_regex: "/rubric-sports/\\d+-[^/]+\\.html$"
+    categories: ["Теніс"]
+    max_items: 10
+    strip_phrases: ["Укрінформ у", "Фото ілюстративне"]
+    remove_text_regex: ["[,(-–—]?\\s*(повідомляє|пише|передає|інформує)\\s+(кореспондент\\s+)?Укрінформ[у]?[)]?"]
+
+  - id: ukrinform_boxing
+    name: "Укрінформ Бокс"
+    type: html
+    url: "https://www.ukrinform.ua/tag-boks"
+    list:
+      link_regex: "/rubric-sports/\\d+-[^/]+\\.html$"
+    categories: ["Єдиноборства"]
+    max_items: 10
+    strip_phrases: ["Укрінформ у", "Фото ілюстративне"]
+    remove_text_regex: ["[,(-–—]?\\s*(повідомляє|пише|передає|інформує)\\s+(кореспондент\\s+)?Укрінформ[у]?[)]?"]
+
   # ====================== ЄВРОКУБКИ / ЗБІРНІ (УЄФА) ======================
 
   - id: uefa_ucl
@@ -351,6 +374,13 @@ sources:
     content_selector: "article"
     max_items: 10
 
+  - id: tennismajors
+    name: "Tennis Majors"
+    url: "https://www.tennismajors.com/feed"
+    categories: ["Теніс"]
+    max_items: 12
+    strip_phrases: ["Tennis Majors", "Source"]
+
   - id: espn_nhl
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/nhl/news"
@@ -374,6 +404,28 @@ sources:
     name: "ESPN"
     url: "https://www.espn.com/espn/rss/boxing/news"
     strip_phrases: ["ESPN BET", "ESPN+"]
+    categories: ["Єдиноборства"]
+    max_items: 10
+
+  - id: bbc_boxing
+    name: "BBC Sport"
+    url: "https://feeds.bbci.co.uk/sport/boxing/rss.xml"
+    categories: ["Єдиноборства"]
+    content_selector: "article"
+    max_items: 10
+    strip_phrases: ["BBC Sport", "Listen to", "Watch:", "Get involved"]
+    strip_regex: ["^By ?[A-Z]", "^Published\\b", "^\\d+ (minutes?|hours?|days?) ago$"]
+
+  - id: boxingnews24
+    name: "BoxingNews24"
+    url: "https://www.boxingnews24.com/feed/"
+    categories: ["Єдиноборства"]
+    max_items: 12
+    strip_phrases: ["boxingnews24", "Boxing News 24", "read more"]
+
+  - id: badlefthook
+    name: "Bad Left Hook"
+    url: "https://www.badlefthook.com/rss/index.xml"
     categories: ["Єдиноборства"]
     max_items: 10
 
